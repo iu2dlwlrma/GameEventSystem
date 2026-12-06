@@ -8,10 +8,33 @@
 #include "Templates/UnrealTypeTraits.h"
 #include "Math/Vector.h"
 #include "Serialization/MemoryWriter.h"
+#include <atomic>
 #include <type_traits>
 #include <utility>
 #include <functional>
 #include "Logger.h"
+
+/**
+ * Thread-safe owner and cache for synthetic FProperty descriptors created from C++ types.
+ * Eliminates per-SendEvent FProperty heap allocations and leaks; released cleanly on module shutdown.
+ */
+class GAMEEVENTSYSTEM_API FGameEventPropertyCache
+{
+public:
+	static FGameEventPropertyCache& Get();
+	static FFieldVariant GetPropertyOwner();
+
+	FProperty* GetOrCreateProperty(std::atomic<FProperty*>& CacheSlot, TFunctionRef<FProperty*()> Creator);
+	void Clear();
+
+private:
+	FGameEventPropertyCache() = default;
+	~FGameEventPropertyCache();
+
+	FCriticalSection CacheCriticalSection;
+	TArray<FProperty*> OwnedProperties;
+	TArray<std::atomic<FProperty*>*> RegisteredSlots;
+};
 
 #pragma region "Lambda type derivation tool"
 
@@ -113,6 +136,7 @@ struct TIsStructSupported : std::bool_constant<
 template<typename T, typename = void>
 struct TTypeToPropertyType
 {
+	using PropertyType = void;
 };
 
 template<typename T>
@@ -189,7 +213,8 @@ struct TTypeToPropertyType<TMap<K, V>>
 template<typename T>
 struct TTypeToPropertyType<T*>
 {
-	using PropertyType = std::conditional_t<std::is_base_of_v<UObject, T>, FObjectProperty, void>;
+	using RawObjectType = std::remove_cv_t<T>;
+	using PropertyType = std::conditional_t<std::is_base_of_v<UObject, RawObjectType>, FObjectProperty, void>;
 };
 
 template<typename T>
@@ -322,6 +347,9 @@ public:
 	static constexpr bool IsTypeSupported();
 
 	template<typename T>
+	static FProperty* GetCachedPropertyForType();
+
+	template<typename T>
 	static FProperty* GetPropertyForType(const UObject* Context, const T& PropertyPtr);
 
 	template<typename... Args, typename Lambda>
@@ -331,6 +359,9 @@ public:
 	static auto CreatePropertyWrapperFromLambda(Lambda&& InLambda);
 
 private:
+	template<typename T>
+	static FProperty* CreatePropertyForType(FFieldVariant Owner);
+
 	template<typename... Args, typename Lambda, size_t... Indices>
 	static void ExtractAndInvokeVariadicLambda(Lambda&& InLambda, const TArray<FPropertyContext>& PropertyContexts, std::index_sequence<Indices...>)
 	{
@@ -358,10 +389,10 @@ private:
 			return T {};
 		}
 
-		if constexpr (std::is_pointer_v<T> && std::is_base_of_v<UObject, std::remove_pointer_t<T>>)
+		if constexpr (std::is_pointer_v<T> && std::is_base_of_v<UObject, std::remove_cv_t<std::remove_pointer_t<T>>>)
 		{
 			UObject* ObjectPtr = *static_cast<UObject* const*>(Context.PropertyPtr);
-			return Cast<std::remove_pointer_t<T>>(ObjectPtr);
+			return Cast<std::remove_cv_t<std::remove_pointer_t<T>>>(ObjectPtr);
 		}
 		else if constexpr (std::is_enum_v<T>)
 		{
@@ -375,12 +406,17 @@ private:
 	}
 
 	template<typename T>
-	static FProperty* CreateBasicProperty(const UObject* Context, const FString& PropertyName)
+	static FProperty* CreateBasicProperty(FFieldVariant Owner, const FString& PropertyName)
 	{
 		if constexpr (!std::is_void_v<typename TTypeToPropertyType<T>::PropertyType>)
 		{
 			using PropertyType = typename TTypeToPropertyType<T>::PropertyType;
-			PropertyType* Property = new PropertyType(Context->GetClass(), *PropertyName, RF_Public);
+			PropertyType* Property = new PropertyType(Owner, *PropertyName);
+
+			if constexpr (std::is_same_v<PropertyType, FBoolProperty>)
+			{
+				Property->SetBoolSize(sizeof(bool), true);
+			}
 
 			EPropertyFlags ComputedFlags = CPF_None;
 
@@ -401,6 +437,9 @@ private:
 			}
 
 			Property->SetPropertyFlags(Property->GetPropertyFlags() | ComputedFlags);
+
+			FArchive DummyArchive;
+			Property->Link(DummyArchive);
 			return Property;
 		}
 		else
@@ -410,34 +449,34 @@ private:
 	}
 
 	template<typename T>
-	static FProperty* CreateEnumProperty(const UObject* Context, const FString& PropertyName)
+	static FProperty* CreateEnumProperty(FFieldVariant Owner, const FString& PropertyName)
 	{
 		static_assert(std::is_enum_v<T>, "T must be an enum type");
 
 		UEnum* EnumClass = StaticEnum<T>();
 		if (EnumClass && IsValid(EnumClass))
 		{
-			FEnumProperty* EnumProperty = new FEnumProperty(Context->GetClass(), *PropertyName, RF_Public);
+			FEnumProperty* EnumProperty = new FEnumProperty(Owner, *PropertyName);
 			EnumProperty->SetEnum(EnumClass);
-			
+
 			if constexpr (sizeof(T) == sizeof(uint8))
 			{
-				FByteProperty* UnderlyingProp = new FByteProperty(EnumProperty, TEXT("UnderlyingType"), RF_Public);
+				FByteProperty* UnderlyingProp = new FByteProperty(EnumProperty, TEXT("UnderlyingType"));
 				EnumProperty->AddCppProperty(UnderlyingProp);
 			}
 			else if constexpr (sizeof(T) == sizeof(uint16))
 			{
-				FUInt16Property* UnderlyingProp = new FUInt16Property(EnumProperty, TEXT("UnderlyingType"), RF_Public);
+				FUInt16Property* UnderlyingProp = new FUInt16Property(EnumProperty, TEXT("UnderlyingType"));
 				EnumProperty->AddCppProperty(UnderlyingProp);
 			}
 			else if constexpr (sizeof(T) == sizeof(uint64))
 			{
-				FUInt64Property* UnderlyingProp = new FUInt64Property(EnumProperty, TEXT("UnderlyingType"), RF_Public);
+				FUInt64Property* UnderlyingProp = new FUInt64Property(EnumProperty, TEXT("UnderlyingType"));
 				EnumProperty->AddCppProperty(UnderlyingProp);
 			}
 			else
 			{
-				FUInt32Property* UnderlyingProp = new FUInt32Property(EnumProperty, TEXT("UnderlyingType"), RF_Public);
+				FUInt32Property* UnderlyingProp = new FUInt32Property(EnumProperty, TEXT("UnderlyingType"));
 				EnumProperty->AddCppProperty(UnderlyingProp);
 			}
 
@@ -446,11 +485,11 @@ private:
 			return EnumProperty;
 		}
 
-		return CreateBasicProperty<T>(Context, PropertyName);
+		return CreateBasicProperty<T>(Owner, PropertyName);
 	}
 
 	template<typename T>
-	static FProperty* CreateStructProperty(const UObject* Context, const FString& PropertyName)
+	static FProperty* CreateStructProperty(FFieldVariant Owner, const FString& PropertyName)
 	{
 		if constexpr (!std::is_void_v<typename TTypeToPropertyType<T>::PropertyType>)
 		{
@@ -460,7 +499,7 @@ private:
 				return nullptr;
 			}
 
-			FStructProperty* Property = new FStructProperty(Context->GetClass(), *PropertyName, RF_Public);
+			FStructProperty* Property = new FStructProperty(Owner, *PropertyName);
 			Property->Struct = StructType;
 			if constexpr (THasBaseStructure<T>::value)
 			{
@@ -471,6 +510,8 @@ private:
 				Property->SetElementSize(StructType->GetStructureSize());
 			}
 
+			FArchive DummyArchive;
+			Property->Link(DummyArchive);
 			return Property;
 		}
 		else
@@ -480,25 +521,13 @@ private:
 	}
 
 	template<typename T>
-	static FProperty* CreateContainerProperty(const UObject* Context, const FString& PropertyName, const T& ParamValue)
+	static FProperty* CreateContainerProperty(FFieldVariant Owner, const FString& PropertyName)
 	{
 		if constexpr (TIsTArray<T>::Value)
 		{
 			using ElementType = typename T::ElementType;
-			FArrayProperty* Property = new FArrayProperty(FFieldVariant(Context->GetClass()),
-			                                              *PropertyName,
-			                                              RF_Public);
-			FProperty* ElementProperty = nullptr;
-
-			if (ParamValue.Num() > 0)
-			{
-				ElementProperty = GetPropertyForType<ElementType>(Context, ParamValue[0]);
-			}
-			else
-			{
-				ElementType DefaultElement {};
-				ElementProperty = GetPropertyForType<ElementType>(Context, DefaultElement);
-			}
+			FArrayProperty* Property = new FArrayProperty(Owner, *PropertyName);
+			FProperty* ElementProperty = CreatePropertyForType<ElementType>(FFieldVariant(Property));
 
 			if (!ElementProperty)
 			{
@@ -515,20 +544,8 @@ private:
 		else if constexpr (TIsTSet<T>::Value)
 		{
 			using ElementType = typename T::ElementType;
-			FSetProperty* Property = new FSetProperty(FFieldVariant(Context->GetClass()),
-			                                          *PropertyName,
-			                                          RF_Public);
-			FProperty* ElementProperty = nullptr;
-			if (ParamValue.Num() > 0)
-			{
-				auto Iterator = ParamValue.CreateConstIterator();
-				ElementProperty = GetPropertyForType<ElementType>(Context, *Iterator);
-			}
-			else
-			{
-				ElementType DefaultElement {};
-				ElementProperty = GetPropertyForType<ElementType>(Context, DefaultElement);
-			}
+			FSetProperty* Property = new FSetProperty(Owner, *PropertyName);
+			FProperty* ElementProperty = CreatePropertyForType<ElementType>(FFieldVariant(Property));
 
 			if (!ElementProperty)
 			{
@@ -548,33 +565,19 @@ private:
 			using KeyType = typename T::KeyType;
 			using ValueType = typename T::ValueType;
 
-			FMapProperty* Property = new FMapProperty(FFieldVariant(Context->GetClass()), *PropertyName, RF_Public);
+			FMapProperty* Property = new FMapProperty(Owner, *PropertyName);
 
-			FProperty* KeyProperty = nullptr;
-			FProperty* ValueProperty = nullptr;
-
-			if (ParamValue.Num() > 0)
-			{
-				auto Iterator = ParamValue.CreateConstIterator();
-				KeyProperty = GetPropertyForType<KeyType>(Context, Iterator.Key());
-				ValueProperty = GetPropertyForType<ValueType>(Context, Iterator.Value());
-			}
-			else
-			{
-				// Create default properties for empty containers
-				KeyType DefaultKey {};
-				ValueType DefaultValue {};
-				KeyProperty = GetPropertyForType<KeyType>(Context, DefaultKey);
-				ValueProperty = GetPropertyForType<ValueType>(Context, DefaultValue);
-			}
+			FProperty* KeyProperty = CreatePropertyForType<KeyType>(FFieldVariant(Property));
+			FProperty* ValueProperty = CreatePropertyForType<ValueType>(FFieldVariant(Property));
 
 			if (!KeyProperty || !ValueProperty)
 			{
+				delete KeyProperty;
+				delete ValueProperty;
 				delete Property;
 				return nullptr;
 			}
 
-			// Make sure the Key attribute has a hash flag
 			KeyProperty->SetPropertyFlags(KeyProperty->GetPropertyFlags() | CPF_HasGetValueTypeHash);
 
 			Property->AddCppProperty(KeyProperty);
@@ -587,7 +590,6 @@ private:
 		}
 		else
 		{
-			// It shouldn't arrive here, because template specialization should handle all situations
 			return nullptr;
 		}
 	}
@@ -655,8 +657,10 @@ private:
 			return TEXT("TextValue");
 		}
 		else
+		{
 			checkf(false, TEXT("UnknownValue"));
-		return TEXT("UnknownValue");
+			return TEXT("UnknownValue");
+		}
 	}
 
 public:
@@ -671,7 +675,8 @@ public:
 		{
 			return TEXT("StructValue");
 		}
-		else if constexpr (std::is_pointer_v<T> && std::is_base_of_v<UObject, std::remove_pointer_t<T>>)
+		else if constexpr (std::is_same_v<T, std::nullptr_t> ||
+		                   (std::is_pointer_v<T> && std::is_base_of_v<UObject, std::remove_cv_t<std::remove_pointer_t<T>>>))
 		{
 			return TEXT("ObjectValue");
 		}
@@ -701,9 +706,9 @@ constexpr bool FGameEventPropertyHelper::IsTypeSupported()
 }
 
 template<typename T>
-FProperty* FGameEventPropertyHelper::GetPropertyForType(const UObject* Context, const T& PropertyPtr)
+FProperty* FGameEventPropertyHelper::CreatePropertyForType(FFieldVariant Owner)
 {
-	if (!Context)
+	if (!Owner.IsValid())
 	{
 		return nullptr;
 	}
@@ -715,33 +720,70 @@ FProperty* FGameEventPropertyHelper::GetPropertyForType(const UObject* Context, 
 
 		if constexpr (std::is_same_v<PropertyType, FStructProperty>)
 		{
-			return CreateStructProperty<T>(Context, PropertyName);
+			return CreateStructProperty<T>(Owner, PropertyName);
 		}
 		else if constexpr (std::is_same_v<PropertyType, FObjectProperty>)
 		{
-			FObjectProperty* Property = new FObjectProperty(FFieldVariant(Context->GetClass()), *PropertyName, RF_Public);
-			Property->SetPropertyClass(std::remove_pointer_t<T>::StaticClass());
+			FObjectProperty* Property = new FObjectProperty(Owner, *PropertyName);
+			if constexpr (std::is_same_v<T, std::nullptr_t>)
+			{
+				Property->SetPropertyClass(UObject::StaticClass());
+			}
+			else
+			{
+				Property->SetPropertyClass(std::remove_cv_t<std::remove_pointer_t<T>>::StaticClass());
+			}
+			FArchive DummyArchive;
+			Property->Link(DummyArchive);
 			return Property;
 		}
 		else if constexpr (std::is_same_v<PropertyType, FArrayProperty> ||
 		                   std::is_same_v<PropertyType, FSetProperty> ||
 		                   std::is_same_v<PropertyType, FMapProperty>)
 		{
-			return CreateContainerProperty<T>(Context, PropertyName, PropertyPtr);
+			return CreateContainerProperty<T>(Owner, PropertyName);
 		}
 		else if constexpr (std::is_enum_v<T>)
 		{
-			return CreateEnumProperty<T>(Context, PropertyName);
+			return CreateEnumProperty<T>(Owner, PropertyName);
 		}
 		else
 		{
-			return CreateBasicProperty<T>(Context, PropertyName);
+			return CreateBasicProperty<T>(Owner, PropertyName);
 		}
 	}
 	else
 	{
 		return nullptr;
 	}
+}
+
+template<typename T>
+FProperty* FGameEventPropertyHelper::GetCachedPropertyForType()
+{
+	static std::atomic<FProperty*> CachedProperty { nullptr };
+	if (FProperty* Existing = CachedProperty.load(std::memory_order_acquire))
+	{
+		return Existing;
+	}
+
+	return FGameEventPropertyCache::Get().GetOrCreateProperty(
+		CachedProperty,
+		[]() -> FProperty*
+		{
+			return CreatePropertyForType<T>(FGameEventPropertyCache::GetPropertyOwner());
+		});
+}
+
+template<typename T>
+FProperty* FGameEventPropertyHelper::GetPropertyForType(const UObject* Context, const T& PropertyPtr)
+{
+	if (!Context)
+	{
+		return nullptr;
+	}
+
+	return GetCachedPropertyForType<T>();
 }
 
 template<typename T, typename Lambda>
@@ -760,7 +802,7 @@ void FGameEventPropertyHelper::ExtractAndInvokeValue(const void* PropertyPtr, La
 			}
 			else
 			{
-				T CastedPtr = Cast<std::remove_pointer_t<T>>(ObjectPtr);
+				T CastedPtr = Cast<std::remove_cv_t<std::remove_pointer_t<T>>>(ObjectPtr);
 				InLambda(CastedPtr);
 			}
 		}
@@ -786,7 +828,7 @@ void FGameEventPropertyHelper::ExtractAndInvokeValue(const void* PropertyPtr, La
 template<typename... Args, typename Lambda>
 auto FGameEventPropertyHelper::CreatePropertyWrapper(Lambda&& InLambda)
 {
-	return [InLambda](const FPropertyContext& Property) mutable -> void
+	return [InLambda = std::forward<Lambda>(InLambda)](const FPropertyContext& Property) mutable -> void
 	{
 		constexpr size_t ParamCount = sizeof...(Args);
 
@@ -807,8 +849,8 @@ auto FGameEventPropertyHelper::CreatePropertyWrapper(Lambda&& InLambda)
 		if (!PropertyContexts || PropertyContexts->Num() != ParamCount)
 		{
 			GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected %zu, got %d"),
-			                          ParamCount,
-			                          PropertyContexts ? PropertyContexts->Num() : 0);
+			                ParamCount,
+			                PropertyContexts ? PropertyContexts->Num() : 0);
 			return;
 		}
 
@@ -820,7 +862,7 @@ template<typename Lambda>
 auto FGameEventPropertyHelper::CreatePropertyWrapperFromLambda(Lambda&& InLambda)
 {
 	return CreatePropertyWrapperFromLambdaHelper(
-	                                             std::forward<Lambda>(InLambda),
-	                                             std::make_index_sequence<TLambdaArgsCount<std::decay_t<Lambda>>> {}
-	                                            );
+		std::forward<Lambda>(InLambda),
+		std::make_index_sequence<TLambdaArgsCount<std::decay_t<Lambda>>> {}
+	);
 }

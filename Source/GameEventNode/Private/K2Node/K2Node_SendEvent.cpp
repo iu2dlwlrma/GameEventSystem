@@ -1,5 +1,6 @@
 #include "K2Node/K2Node_SendEvent.h"
 
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeLog.h"
 #include "KismetCompiler.h"
 #include "GameEventNodeTypes.h"
@@ -28,16 +29,13 @@ void UK2Node_SendEvent::AllocateDefaultPins()
 
 	Super::AllocateDefaultPins();
 
-	//Input Pin & Output Pin
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
 	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Then);
 
-	// Self pin
 	UEdGraphPin* SelfPin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UObject::StaticClass(), UEdGraphSchema_K2::PN_Self);
 	SelfPin->PinFriendlyName = NSLOCTEXT("GameEventNode", "Target", "Target");
 	SelfPin->PinToolTip = NSLOCTEXT("GameEventNode", "Target_Tooltip", "Target object for listening").ToString();
 
-	// Pinned Pin
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Boolean, FK2Node_SendEventPinName::PinnedName);
 
 	CreateEventIdentifierPins(1);
@@ -65,21 +63,7 @@ void UK2Node_SendEvent::PostReconstructNode()
 	Super::PostReconstructNode();
 
 	RefreshPinTypes();
-
-	const FString EventName = GetCurrentEventName();
-	if (!EventName.IsEmpty() && !bIsBindSuccess)
-	{
-		bIsBindSuccess = FGameEventTypeManager::Get()->BindEventTypeNotify(EventName,
-		                                                                   GetUniqueID(),
-		                                                                   [this]
-		                                                                   {
-			                                                                   if (IsValid(this))
-			                                                                   {
-				                                                                   RefreshPinTypes();
-			                                                                   }
-		                                                                   });
-		UE_LOG_GAS_EDITOR(TEXT("Bind Event Type Change Notify %s! Node '%d' for event '%s' (%s)"), bIsBindSuccess ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *EventName, *GetFullName());
-	}
+	UpdateEventTypeNotificationBinding();
 
 	const FString PrefixStr = FK2Node_SendEventPinName::ParamDataName.ToString();
 
@@ -96,9 +80,8 @@ void UK2Node_SendEvent::PostReconstructNode()
 			if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
 			{
 				const FString NumberPart = PinNameStr.Mid(PrefixStr.Len());
-				int32 IndexNumber;
-				LexTryParseString<int32>(IndexNumber, *NumberPart);
-				if (IndexNumber >= GlobalConfig.MaxParameterNum)
+				int32 IndexNumber = 0;
+				if (LexTryParseString<int32>(IndexNumber, *NumberPart) && IndexNumber >= GlobalConfig.MaxParameterNum)
 				{
 					Pins.RemoveAt(Index);
 				}
@@ -111,13 +94,13 @@ void UK2Node_SendEvent::PinDefaultValueChanged(UEdGraphPin* Pin)
 {
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
-	// Call base class method to handle event identifier related logic
 	Super::PinDefaultValueChanged(Pin);
 
-	// SendEvent specific logic: handle parameter type refresh when event name changes
-	if (Pin && (Pin->PinName == FGameEventBasePinNames::EventTagPinName ||
+	if (Pin && (Pin->PinName == FGameEventBasePinNames::EventIdTypePinName ||
+	            Pin->PinName == FGameEventBasePinNames::EventTagPinName ||
 	            Pin->PinName == FGameEventBasePinNames::EventStringPinName))
 	{
+		UpdateEventTypeNotificationBinding();
 		RefreshPinTypes();
 	}
 }
@@ -126,13 +109,15 @@ void UK2Node_SendEvent::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>&
 {
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
-	// Super::ReallocatePinsDuringReconstruction(OldPins);
 	AllocateDefaultPins();
 
-	// Preserve default values and type information for important pins
 	for (const UEdGraphPin* OldPin : OldPins)
 	{
-		// Check if it is a ParamData pin
+		if (!OldPin)
+		{
+			continue;
+		}
+
 		bool bIsParamDataPin = false;
 		if (OldPin->PinName == FK2Node_SendEventPinName::ParamDataName)
 		{
@@ -140,7 +125,6 @@ void UK2Node_SendEvent::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>&
 		}
 		else
 		{
-			// Check if it is the numbered ParamData pin
 			const FString PinNameStr = OldPin->PinName.ToString();
 			const FString PrefixStr = FK2Node_SendEventPinName::ParamDataName.ToString();
 			if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
@@ -164,7 +148,11 @@ void UK2Node_SendEvent::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>&
 			NewPin->DefaultObject = OldPin->DefaultObject;
 			NewPin->DefaultTextValue = OldPin->DefaultTextValue;
 			NewPin->DefaultValue = OldPin->DefaultValue;
-			NewPin->bDefaultValueIsIgnored = NewPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object;
+			NewPin->bDefaultValueIsIgnored =
+				NewPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object ||
+				NewPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class ||
+				NewPin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject ||
+				NewPin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftClass;
 		}
 	}
 
@@ -198,7 +186,7 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 	UEdGraphPin* SelfPin = GetSelfPin();
 	UEdGraphPin* PinnedPin = GetPinnedPin();
 
-	if (!ExecPin || !ThenPin || !SelfPin)
+	if (!ExecPin || !ThenPin || !SelfPin || !PinnedPin)
 	{
 		CompilerContext.MessageLog.Error(*NSLOCTEXT("GameEventNode", "InvalidPins", "Invalid pins in @@").ToString(), this);
 		return;
@@ -213,21 +201,22 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 	const int32 ParamCount = ParamDataPins.Num();
 	for (const UEdGraphPin* ParamDataPin : ParamDataPins)
 	{
-		const bool bValid = ParamDataPin != nullptr || !ParamDataPin->DefaultValue.IsEmpty() || ParamDataPin->DefaultObject || !ParamDataPin->DefaultTextValue.IsEmpty();
-		if (!bValid)
+		if (!ParamDataPin)
 		{
-			const FText MessageLog = FText::Format(NSLOCTEXT("GameEventNode", "ParamDataValid", "Parameter '{0}' Invalid parameters! @@"), FText::FromString(ParamDataPin->PinName.ToString()));
-			CompilerContext.MessageLog.Error(*MessageLog.ToString(), this);
+			CompilerContext.MessageLog.Error(*NSLOCTEXT("GameEventNode", "InvalidParamPin", "Invalid parameter pin in @@").ToString(), this);
 			return;
 		}
+
 		const bool bHasConnection = ParamDataPin->LinkedTo.Num() > 0;
 		const bool bHasDefaultValue = !ParamDataPin->DefaultValue.IsEmpty() || ParamDataPin->DefaultObject != nullptr || !ParamDataPin->DefaultTextValue.IsEmpty();
 
-		// The pin is valid if it's connected OR if it has a valid default value.
 		if (!bHasConnection && !bHasDefaultValue)
 		{
-			// Special case: Booleans can have a default value of "false" which is an empty string. We assume they are always valid if unconnected.
-			if (ParamDataPin->PinType.PinCategory != UEdGraphSchema_K2::PC_Boolean)
+			// Booleans, strings, and texts can legitimately have an empty default string.
+			const FName Category = ParamDataPin->PinType.PinCategory;
+			if (Category != UEdGraphSchema_K2::PC_Boolean &&
+			    Category != UEdGraphSchema_K2::PC_String &&
+			    Category != UEdGraphSchema_K2::PC_Text)
 			{
 				const FText MessageLog = FText::Format(NSLOCTEXT("GameEventNode", "ParamDataValid", "Parameter '{0}' is not connected and has no default value! @@"), FText::FromString(ParamDataPin->PinName.ToString()));
 				CompilerContext.MessageLog.Error(*MessageLog.ToString(), this);
@@ -242,8 +231,8 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 	const bool bHasParam = ParamCount > 0;
 	if (bHasParam)
 	{
-		CallFuncName = FName(*FString::Format(TEXT("SendEventParam{0}"), {ParamCount}));
-		if (UGameEventNodeUtils::StaticClass()->FindFunctionByName(CallFuncName) == nullptr)
+		CallFuncName = FName(*FString::Format(TEXT("SendEventParam{0}"), { ParamCount }));
+		if (UGameEventBlueprintLibrary::StaticClass()->FindFunctionByName(CallFuncName) == nullptr)
 		{
 			const FText MessageLog = FText::Format(NSLOCTEXT("GameEventNode", "CallFuncValid", "Function Name '{0}' Invalid! @@"), FText::FromString(CallFuncName.ToString()));
 			CompilerContext.MessageLog.Error(*MessageLog.ToString(), this);
@@ -252,12 +241,12 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 	}
 	else
 	{
-		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, SendEvent_NoParam);
+		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, SendEvent_NoParam);
 	}
 
 	if (!CallFuncName.IsNone())
 	{
-		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventNodeUtils::StaticClass());
+		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventBlueprintLibrary::StaticClass());
 		CallFuncNode->AllocateDefaultPins();
 
 		UEdGraphPin* WorldContextObjectParam = CallFuncNode->FindPinChecked(WorldContextObjectParamName);
@@ -271,7 +260,7 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 
 		if (bHasParam)
 		{
-			for (int i = 0; i < ParamCount; ++i)
+			for (int32 i = 0; i < ParamCount; ++i)
 			{
 				if (UEdGraphPin* ParamDataPin = ParamDataPins[i])
 				{
@@ -279,15 +268,11 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 					UEdGraphPin* ParamDataParam = CallFuncNode->FindPinChecked(ParamDataParamName);
 					ParamDataParam->PinType = ParamDataPin->PinType;
 
-					//UE_LOG_GAS_EDITOR(TEXT("PinCategory '%s'  -- PinSubCategoryObject '%s'"), *ParamDataPin->PinType.PinCategory.ToString(), *GetNameSafe(ParamDataPin->PinType.PinSubCategoryObject.Get()));
-
-					// Handle connected pins, unconnected pins need to be linked, otherwise reflection won't get them and cause crashes
+					// Unconnected literal pins need a MakeLiteral node so CustomThunk can read valid property addresses.
 					if (ParamDataPin->LinkedTo.Num() == 0)
 					{
-						// Basic types
 						if (const FName* MakeLiteralFunctionName = MakeLiteralFunctionTable.Find(ParamDataPin->PinType.PinCategory))
 						{
-							// Enum types
 							if (ParamDataPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Byte && ParamDataPin->PinType.PinSubCategoryObject.Get())
 							{
 								UK2Node_EnumLiteral* EnumLiteralNode = CompilerContext.SpawnIntermediateNode<UK2Node_EnumLiteral>(this, SourceGraph);
@@ -335,13 +320,63 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 
 void UK2Node_SendEvent::DestroyNode()
 {
+	UnbindEventTypeNotification();
 	Super::DestroyNode();
+}
 
-	const FString EventName = GetCurrentEventName();
-	if (!EventName.IsEmpty() && bIsBindSuccess)
+void UK2Node_SendEvent::BeginDestroy()
+{
+	UnbindEventTypeNotification();
+	Super::BeginDestroy();
+}
+
+void UK2Node_SendEvent::UpdateEventTypeNotificationBinding()
+{
+	if (!GIsEditor || IsTemplate() || HasAnyFlags(RF_ClassDefaultObject))
 	{
-		bIsBindSuccess = FGameEventTypeManager::Get()->UnBindEventTypeNotify(EventName, GetUniqueID());
-		UE_LOG_GAS_EDITOR(TEXT("UnBind Event Type Change Notify %s! Node '%d' for event '%s' (%s)"), bIsBindSuccess ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *EventName, *GetFullName());
+		return;
+	}
+
+	const FString CurrentEventName = GetCurrentEventName();
+	if (CurrentEventName == BoundEventName)
+	{
+		return;
+	}
+
+	UnbindEventTypeNotification();
+
+	if (!CurrentEventName.IsEmpty())
+	{
+		TWeakObjectPtr<UK2Node_SendEvent> WeakThis(this);
+		const bool bBound = FGameEventTypeManager::Get()->BindEventTypeNotify(
+			CurrentEventName,
+			GetUniqueID(),
+			[WeakThis]()
+			{
+				if (UK2Node_SendEvent* Self = WeakThis.Get(); Self && IsValid(Self))
+				{
+					Self->RefreshPinTypes();
+				}
+			});
+
+		if (bBound)
+		{
+			BoundEventName = CurrentEventName;
+		}
+		UE_LOG_GAS_EDITOR(TEXT("Bind Event Type Change Notify %s! Node '%d' for event '%s' (%s)"), bBound ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *CurrentEventName, *GetFullName());
+	}
+}
+
+void UK2Node_SendEvent::UnbindEventTypeNotification()
+{
+	if (!BoundEventName.IsEmpty())
+	{
+		if (FGameEventTypeManager* Manager = FGameEventTypeManager::TryGet())
+		{
+			const bool bUnbound = Manager->UnBindEventTypeNotify(BoundEventName, GetUniqueID());
+			UE_LOG_GAS_EDITOR(TEXT("UnBind Event Type Change Notify %s! Node '%d' for event '%s'"), bUnbound ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *BoundEventName);
+		}
+		BoundEventName.Empty();
 	}
 }
 
@@ -355,90 +390,103 @@ void UK2Node_SendEvent::RefreshPinTypes()
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME();
 
 	const FString EventName = GetCurrentEventName();
-	FEventTypeInfo TypeInfo;
-	const bool bHasTypeInfo = FGameEventTypeManager::Get()->GetEventTypeInfo(EventName, TypeInfo);
-	const bool bIsNoParams = EventName.IsEmpty() || !bHasTypeInfo || !TypeInfo.IsValid();
-
 	const TArray<UEdGraphPin*> CurrentParamDataPins = GetAllParamDataPins();
 
-	if (bIsNoParams)
+	if (EventName.IsEmpty())
 	{
-		// If there are no parameters, remove all existing parameter pins.
 		for (UEdGraphPin* ParamDataPin : CurrentParamDataPins)
 		{
 			if (ParamDataPin)
 			{
-				ParamDataPin->BreakAllPinLinks();
+				SafeRemovePin(ParamDataPin);
+			}
+		}
+		if (UEdGraph* Graph = GetGraph())
+		{
+			Graph->NotifyNodeChanged(this);
+		}
+		return;
+	}
+
+	FEventTypeInfo TypeInfo;
+	const bool bHasTypeInfo = FGameEventTypeManager::Get()->GetEventTypeInfo(EventName, TypeInfo);
+
+	// Anti-disconnect safeguard: if no signature is registered yet (e.g. C++-only event or AssetRegistry still scanning),
+	// preserve existing pins and links instead of destroying user connections.
+	if (!bHasTypeInfo)
+	{
+		return;
+	}
+
+	const int32 ExpectedParamCount = TypeInfo.GetParameterCount();
+
+	if (ExpectedParamCount == 0)
+	{
+		for (UEdGraphPin* ParamDataPin : CurrentParamDataPins)
+		{
+			if (ParamDataPin)
+			{
 				SafeRemovePin(ParamDataPin);
 			}
 		}
 	}
 	else
 	{
-		// This block handles the case where the event should have parameters.
-		const int32 ExpectedParamCount = TypeInfo.GetParameterCount();
 		const int32 CurrentParamCount = CurrentParamDataPins.Num();
 
-		// 1. Remove extra pins from the end if the new parameter count is smaller.
-		// Iterate backwards to safely remove elements.
 		if (CurrentParamCount > ExpectedParamCount)
 		{
 			for (int32 i = CurrentParamCount - 1; i >= ExpectedParamCount; --i)
 			{
 				if (UEdGraphPin* PinToRemove = CurrentParamDataPins[i])
 				{
-					PinToRemove->BreakAllPinLinks();
 					SafeRemovePin(PinToRemove);
 				}
 			}
 		}
 
-		// 2. Iterate through all expected parameters to update existing pins or create new ones.
 		for (int32 i = 0; i < ExpectedParamCount; ++i)
 		{
 			const FEventParameterInfo* ParamInfo = TypeInfo.GetParameterInfo(i);
 			if (!ParamInfo)
 			{
-				// Skip if parameter info is somehow invalid for this index.
 				continue;
 			}
 
-			// Get the current pin at this index, if it exists.
 			UEdGraphPin* CurrentPin = i < CurrentParamDataPins.Num() ? CurrentParamDataPins[i] : nullptr;
 
-			// Check if the current pin is compatible with the expected parameter type.
-			const bool bIsCompatible = CurrentPin &&
-			                           CurrentPin->PinType.PinCategory == ParamInfo->PinCategory &&
-			                           CurrentPin->PinType.PinSubCategory == ParamInfo->PinSubCategory &&
-			                           CurrentPin->PinType.PinSubCategoryObject == ParamInfo->PinSubCategoryObject.Get() &&
-			                           CurrentPin->PinType.ContainerType == ParamInfo->ContainerType;
+			bool bIsCompatible = CurrentPin &&
+			                     CurrentPin->PinType.PinCategory == ParamInfo->PinCategory &&
+			                     CurrentPin->PinType.PinSubCategory == ParamInfo->PinSubCategory &&
+			                     CurrentPin->PinType.PinSubCategoryObject == ParamInfo->PinSubCategoryObject.Get() &&
+			                     CurrentPin->PinType.ContainerType == ParamInfo->ContainerType;
 
-			// If the pin is already correct, do nothing and continue to the next one. This preserves connections.
+			if (bIsCompatible && ParamInfo->IsMap())
+			{
+				bIsCompatible =
+					CurrentPin->PinType.PinValueType.TerminalCategory == ParamInfo->PinValueType.TerminalCategory &&
+					CurrentPin->PinType.PinValueType.TerminalSubCategory == ParamInfo->PinValueType.TerminalSubCategory &&
+					CurrentPin->PinType.PinValueType.TerminalSubCategoryObject == ParamInfo->PinValueType.TerminalSubCategoryObject;
+			}
+
 			if (bIsCompatible)
 			{
 				continue;
 			}
 
-			// If the pin is not compatible (or doesn't exist), we need to recreate it.
-			// First, remove the old, incompatible pin if it exists.
 			if (CurrentPin)
 			{
-				CurrentPin->BreakAllPinLinks();
 				SafeRemovePin(CurrentPin);
 			}
 
-			// Create the new, correct pin for the current parameter.
-			// Assumes CreateParamDataPinAtIndex correctly creates a pin at the specified index.
 			if (UEdGraphPin* NewParamDataPin = CreateParamDataPinAtIndex(i, ParamInfo->PinCategory))
 			{
-				// Configure the new pin's type information based on ParamInfo.
 				NewParamDataPin->PinType.PinCategory = ParamInfo->PinCategory;
 				NewParamDataPin->PinType.PinSubCategory = ParamInfo->PinSubCategory;
 				NewParamDataPin->PinType.PinSubCategoryObject = ParamInfo->PinSubCategoryObject;
 				NewParamDataPin->PinType.PinValueType = ParamInfo->PinValueType;
 				NewParamDataPin->PinType.ContainerType = ParamInfo->ContainerType;
 
-				// Set default value behavior based on the pin category
 				if (NewParamDataPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object ||
 				    NewParamDataPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class ||
 				    NewParamDataPin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject ||
@@ -456,8 +504,10 @@ void UK2Node_SendEvent::RefreshPinTypes()
 		}
 	}
 
-	// Notify the graph that the node has been modified to trigger a visual update.
-	GetGraph()->NotifyNodeChanged(this);
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
 }
 
 void UK2Node_SendEvent::SafeRemovePin(UEdGraphPin* PinToRemove)
@@ -467,19 +517,15 @@ void UK2Node_SendEvent::SafeRemovePin(UEdGraphPin* PinToRemove)
 		return;
 	}
 
-	// If the pin is split, the correct engine-level way to clean it up is to recombine it first.
-	// This will handle breaking links on sub-pins and cleaning them up properly.
 	if (PinToRemove->SubPins.Num() > 0)
 	{
 		if (const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>())
 		{
-			// Recombining the pin is the canonical way to "un-split" it.
 			K2Schema->RecombinePin(PinToRemove);
 		}
 	}
 
-	// Now that the pin is guaranteed to be a single entity, break its links and remove it from the node.
-	PinToRemove->BreakAllPinLinks(true); // 'true' notifies the other end of the link
+	PinToRemove->BreakAllPinLinks(true);
 	RemovePin(PinToRemove);
 }
 

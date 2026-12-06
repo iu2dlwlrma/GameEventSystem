@@ -1,7 +1,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "EdGraph/EdGraphPin.h"
 #include "GameEventTypes.h"
+#include "UObject/SoftObjectPath.h"
 #include "GameEventNodeTypes.generated.h"
 
 static inline struct FGlobalConfig
@@ -37,8 +39,16 @@ struct GAMEEVENTNODE_API FEventParameterInfo
 	UPROPERTY()
 	TWeakObjectPtr<UObject> PinSubCategoryObject;
 
+	/** Persisted soft path so unloaded Blueprint Structs/Enums/Classes can be resolved on demand. */
+	UPROPERTY()
+	FSoftObjectPath PinSubCategoryObjectPath;
+
 	UPROPERTY()
 	FEdGraphTerminalType PinValueType;
+
+	/** Persisted soft path for Map value sub-category object. */
+	UPROPERTY()
+	FSoftObjectPath ValueSubCategoryObjectPath;
 
 	UPROPERTY()
 	EPinContainerType ContainerType;
@@ -47,28 +57,113 @@ struct GAMEEVENTNODE_API FEventParameterInfo
 	{
 	}
 
-	FEventParameterInfo(const FName& InPinCategory, const FName& InPinSubCategory, const TWeakObjectPtr<UObject>& InPinSubCategoryObject, const FEdGraphTerminalType& InPinValueType, const EPinContainerType InContainerType) : PinCategory(InPinCategory),
-	                                                                                                                                                                                                                             PinSubCategory(InPinSubCategory),
-	                                                                                                                                                                                                                             PinSubCategoryObject(InPinSubCategoryObject),
-	                                                                                                                                                                                                                             PinValueType(InPinValueType),
-	                                                                                                                                                                                                                             ContainerType(InContainerType)
+	FEventParameterInfo(
+		const FName& InPinCategory,
+		const FName& InPinSubCategory,
+		const TWeakObjectPtr<UObject>& InPinSubCategoryObject,
+		const FEdGraphTerminalType& InPinValueType,
+		const EPinContainerType InContainerType)
+		: PinCategory(InPinCategory)
+		, PinSubCategory(InPinSubCategory)
+		, PinSubCategoryObject(InPinSubCategoryObject)
+		, PinSubCategoryObjectPath(InPinSubCategoryObject.IsValid() ? FSoftObjectPath(InPinSubCategoryObject.Get()) : FSoftObjectPath())
+		, PinValueType(InPinValueType)
+		, ValueSubCategoryObjectPath(InPinValueType.TerminalSubCategoryObject.IsValid() ? FSoftObjectPath(InPinValueType.TerminalSubCategoryObject.Get()) : FSoftObjectPath())
+		, ContainerType(InContainerType)
 	{
 	}
 
-	FEventParameterInfo(const FEdGraphPinType& InPinType) : PinCategory(InPinType.PinCategory),
-	                                                        PinSubCategory(InPinType.PinSubCategory),
-	                                                        PinSubCategoryObject(InPinType.PinSubCategoryObject),
-	                                                        PinValueType(InPinType.PinValueType),
-	                                                        ContainerType(InPinType.ContainerType)
+	FEventParameterInfo(const FEdGraphPinType& InPinType)
+		: PinCategory(InPinType.PinCategory)
+		, PinSubCategory(InPinType.PinSubCategory)
+		, PinSubCategoryObject(InPinType.PinSubCategoryObject)
+		, PinSubCategoryObjectPath(InPinType.PinSubCategoryObject.IsValid() ? FSoftObjectPath(InPinType.PinSubCategoryObject.Get()) : FSoftObjectPath())
+		, PinValueType(InPinType.PinValueType)
+		, ValueSubCategoryObjectPath(InPinType.PinValueType.TerminalSubCategoryObject.IsValid() ? FSoftObjectPath(InPinType.PinValueType.TerminalSubCategoryObject.Get()) : FSoftObjectPath())
+		, ContainerType(InPinType.ContainerType)
 	{
+	}
+
+	/** Lazily resolve/load soft object references on the game thread when a node actually needs the type. */
+	void ResolveObjects()
+	{
+		if (!PinSubCategoryObject.IsValid() && PinSubCategoryObjectPath.IsValid())
+		{
+			UObject* Resolved = PinSubCategoryObjectPath.ResolveObject();
+			if (!Resolved && IsInGameThread())
+			{
+				Resolved = PinSubCategoryObjectPath.TryLoad();
+			}
+			PinSubCategoryObject = Resolved;
+		}
+
+		if (IsMap() && !PinValueType.TerminalSubCategoryObject.IsValid() && ValueSubCategoryObjectPath.IsValid())
+		{
+			UObject* ResolvedValue = ValueSubCategoryObjectPath.ResolveObject();
+			if (!ResolvedValue && IsInGameThread())
+			{
+				ResolvedValue = ValueSubCategoryObjectPath.TryLoad();
+			}
+			PinValueType.TerminalSubCategoryObject = ResolvedValue;
+		}
+	}
+
+	FSoftObjectPath GetEffectiveSubCategoryObjectPath() const
+	{
+		if (PinSubCategoryObject.IsValid())
+		{
+			return FSoftObjectPath(PinSubCategoryObject.Get());
+		}
+		return PinSubCategoryObjectPath;
+	}
+
+	FSoftObjectPath GetEffectiveValueSubCategoryObjectPath() const
+	{
+		if (PinValueType.TerminalSubCategoryObject.IsValid())
+		{
+			return FSoftObjectPath(PinValueType.TerminalSubCategoryObject.Get());
+		}
+		return ValueSubCategoryObjectPath;
+	}
+
+	bool operator==(const FEventParameterInfo& Other) const
+	{
+		if (PinCategory != Other.PinCategory ||
+		    PinSubCategory != Other.PinSubCategory ||
+		    ContainerType != Other.ContainerType ||
+		    GetEffectiveSubCategoryObjectPath() != Other.GetEffectiveSubCategoryObjectPath())
+		{
+			return false;
+		}
+
+		if (IsMap())
+		{
+			if (PinValueType.TerminalCategory != Other.PinValueType.TerminalCategory ||
+			    PinValueType.TerminalSubCategory != Other.PinValueType.TerminalSubCategory ||
+			    GetEffectiveValueSubCategoryObjectPath() != Other.GetEffectiveValueSubCategoryObjectPath())
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool operator!=(const FEventParameterInfo& Other) const
+	{
+		return !(*this == Other);
 	}
 
 	FString ToString() const
 	{
 		FString Result = PinCategory.ToString() + TEXT(".") + PinSubCategory.ToString();
-		if (PinSubCategoryObject.Get())
+		if (PinSubCategoryObject.IsValid())
 		{
 			Result += TEXT(".") + PinSubCategoryObject->GetName();
+		}
+		else if (PinSubCategoryObjectPath.IsValid())
+		{
+			Result += TEXT(".") + PinSubCategoryObjectPath.GetAssetName();
 		}
 		if (IsArray())
 		{
@@ -119,12 +214,14 @@ struct GAMEEVENTNODE_API FEventTypeInfo
 	UPROPERTY()
 	TArray<FEventParameterInfo> Parameters;
 
-	FEventTypeInfo()
-	{
-	}
+	FEventTypeInfo() = default;
 
-	FEventTypeInfo(const FName& InPinCategory, const FName& InPinSubCategory, const TWeakObjectPtr<UObject>& InPinSubCategoryObject, const FEdGraphTerminalType& InPinValueType, const EPinContainerType InContainerType)
-
+	FEventTypeInfo(
+		const FName& InPinCategory,
+		const FName& InPinSubCategory,
+		const TWeakObjectPtr<UObject>& InPinSubCategoryObject,
+		const FEdGraphTerminalType& InPinValueType,
+		const EPinContainerType InContainerType)
 	{
 		Parameters.Add(FEventParameterInfo(InPinCategory, InPinSubCategory, InPinSubCategoryObject, InPinValueType, InContainerType));
 	}
@@ -133,10 +230,32 @@ struct GAMEEVENTNODE_API FEventTypeInfo
 	{
 	}
 
-	FORCEINLINE void Add(const FName& InPinCategory, const FName& InPinSubCategory, const TWeakObjectPtr<UObject>& InPinSubCategoryObject, const FEdGraphTerminalType& InPinValueType, const EPinContainerType InContainerType)
-
+	FORCEINLINE void Add(
+		const FName& InPinCategory,
+		const FName& InPinSubCategory,
+		const TWeakObjectPtr<UObject>& InPinSubCategoryObject,
+		const FEdGraphTerminalType& InPinValueType,
+		const EPinContainerType InContainerType)
 	{
 		Parameters.Add(FEventParameterInfo(InPinCategory, InPinSubCategory, InPinSubCategoryObject, InPinValueType, InContainerType));
+	}
+
+	void ResolveObjects()
+	{
+		for (FEventParameterInfo& Param : Parameters)
+		{
+			Param.ResolveObjects();
+		}
+	}
+
+	bool operator==(const FEventTypeInfo& Other) const
+	{
+		return Parameters == Other.Parameters;
+	}
+
+	bool operator!=(const FEventTypeInfo& Other) const
+	{
+		return !(*this == Other);
 	}
 
 	FString ToString() const
@@ -147,15 +266,22 @@ struct GAMEEVENTNODE_API FEventTypeInfo
 			for (int32 i = 0; i < Parameters.Num(); ++i)
 			{
 				if (i > 0)
+				{
 					Result += TEXT(", ");
+				}
 				Result += Parameters[i].ToString();
 			}
 			return Result;
 		}
-		return FString("NoParams");
+		return FString(TEXT("NoParams"));
 	}
 
 	FORCEINLINE bool IsValid() const
+	{
+		return Parameters.Num() > 0;
+	}
+
+	FORCEINLINE bool HasParameters() const
 	{
 		return Parameters.Num() > 0;
 	}

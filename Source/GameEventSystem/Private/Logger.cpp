@@ -48,10 +48,9 @@ FScopedCallTracker::FScopedCallTracker(FString InScopeName, const ELogVerbosity:
 	}
 }
 
-FScopedCallTracker::FScopedCallTracker(const ANSICHAR* InScopeName, const ELogVerbosity::Type InVerbosity) : RecordedStartTime(0),
-                                                                                                             Verbosity(ELogVerbosity::Log)
+FScopedCallTracker::FScopedCallTracker(const ANSICHAR* InScopeName, const ELogVerbosity::Type InVerbosity)
+	: FScopedCallTracker(FString(InScopeName), InVerbosity)
 {
-	FScopedCallTracker(FString(InScopeName), InVerbosity);
 }
 
 FScopedCallTracker::~FScopedCallTracker()
@@ -64,13 +63,13 @@ FScopedCallTracker::~FScopedCallTracker()
 		const bool bConsiderAsWarningLv2 = (TimeTaken >= PerfMarkLv2Time);
 
 		const FString LogString = FString::Printf(TEXT("%s End (Execution Time : %f ms)"), *ScopeName, TimeTaken * 1000.0);
-		if (bConsiderAsWarningLv1)
-		{
-			UE_LOG(LogScopedCallTrack, Display, TEXT("%s [PerfMark_Lv1]"), *LogString);
-		}
-		else if (bConsiderAsWarningLv2)
+		if (bConsiderAsWarningLv2)
 		{
 			UE_LOG(LogScopedCallTrack, Warning, TEXT("%s [PerfMark_Lv2]"), *LogString);
+		}
+		else if (bConsiderAsWarningLv1)
+		{
+			UE_LOG(LogScopedCallTrack, Display, TEXT("%s [PerfMark_Lv1]"), *LogString);
 		}
 		else
 		{

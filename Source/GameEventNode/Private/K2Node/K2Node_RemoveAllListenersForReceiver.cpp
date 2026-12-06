@@ -1,6 +1,7 @@
 #include "K2Node/K2Node_RemoveAllListenersForReceiver.h"
 #include "BlueprintActionDatabaseRegistrar.h"
 #include "BlueprintNodeSpawner.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeUtils.h"
 #include "KismetCompiler.h"
 #include "EdGraph/EdGraphPin.h"
@@ -59,7 +60,7 @@ void UK2Node_RemoveAllListenersForReceiver::ExpandNode(FKismetCompilerContext& C
 
 	static const FName ReceiverParamName(TEXT("Receiver"));
 
-	const UFunction* RemoveAllListenersForReceiverFunction = UGameEventNodeUtils::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, RemoveAllListenersForReceiver));
+	const UFunction* RemoveAllListenersForReceiverFunction = UGameEventBlueprintLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, RemoveAllListenersForReceiver));
 
 	if (!RemoveAllListenersForReceiverFunction)
 	{
@@ -68,7 +69,7 @@ void UK2Node_RemoveAllListenersForReceiver::ExpandNode(FKismetCompilerContext& C
 	}
 
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-	CallFuncNode->FunctionReference.SetExternalMember(RemoveAllListenersForReceiverFunction->GetFName(), UGameEventNodeUtils::StaticClass());
+	CallFuncNode->FunctionReference.SetExternalMember(RemoveAllListenersForReceiverFunction->GetFName(), UGameEventBlueprintLibrary::StaticClass());
 	CallFuncNode->AllocateDefaultPins();
 
 	UEdGraphPin* CallFuncExecPin = CallFuncNode->GetExecPin();

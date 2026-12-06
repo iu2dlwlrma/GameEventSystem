@@ -3,7 +3,11 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "UObject/WeakObjectPtr.h"
+#include "UObject/FieldPath.h"
+#include "UObject/ObjectKey.h"
 #include "GameEventTypes.generated.h"
+
+class FReferenceCollector;
 
 USTRUCT(BlueprintType)
 struct GAMEEVENTSYSTEM_API FPropertyContext
@@ -19,8 +23,8 @@ struct GAMEEVENTSYSTEM_API FPropertyContext
 	{
 	}
 
-	FPropertyContext(FProperty* Property, void* PropertyPtr) : Property(Property),
-	                                                           PropertyPtr(PropertyPtr)
+	FPropertyContext(FProperty* InProperty, void* InPropertyPtr) : Property(InProperty),
+	                                                               PropertyPtr(InPropertyPtr)
 	{
 	}
 
@@ -38,6 +42,53 @@ struct GAMEEVENTSYSTEM_API FPropertyContext
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FEventPropertyDelegate, const TArray<FPropertyContext>&, Property);
 
+/**
+ * Owns a heap-allocated deep copy of a single reflected property value for pinned events.
+ */
+struct GAMEEVENTSYSTEM_API FPinnedPropertyValue
+{
+	TFieldPath<FProperty> Property;
+	TObjectPtr<UObject> PropertyOwner = nullptr;
+	void* Data = nullptr;
+
+	FPinnedPropertyValue() = default;
+	~FPinnedPropertyValue();
+
+	FPinnedPropertyValue(const FPinnedPropertyValue&) = delete;
+	FPinnedPropertyValue& operator=(const FPinnedPropertyValue&) = delete;
+
+	FPinnedPropertyValue(FPinnedPropertyValue&& Other) noexcept;
+	FPinnedPropertyValue& operator=(FPinnedPropertyValue&& Other) noexcept;
+
+	bool InitializeFrom(const FPropertyContext& Source);
+	void Reset();
+	bool IsValid() const { return Property.Get() != nullptr && Data != nullptr; }
+	FPropertyContext ToPropertyContext() const { return FPropertyContext(Property.Get(), Data); }
+	void AddReferencedObjects(FReferenceCollector& Collector);
+};
+
+/**
+ * Shared, immutable-after-creation heap storage for all parameters of a pinned event.
+ * Holding a TSharedPtr snapshot allows safe lock-free dispatch even if UnpinEvent is called mid-callback.
+ */
+struct GAMEEVENTSYSTEM_API FPinnedEventPayload
+{
+	FPinnedEventPayload() = default;
+	FPinnedEventPayload(const FPinnedEventPayload&) = delete;
+	FPinnedEventPayload& operator=(const FPinnedEventPayload&) = delete;
+	FPinnedEventPayload(FPinnedEventPayload&&) = default;
+	FPinnedEventPayload& operator=(FPinnedEventPayload&&) = default;
+
+	TArray<FPinnedPropertyValue> StoredValues;
+	TArray<FPropertyContext> PropertyContexts;
+
+	static TSharedPtr<FPinnedEventPayload> Create(const TArray<FPropertyContext>& SourceContexts);
+
+	bool HasValidParameters() const { return PropertyContexts.Num() > 0; }
+	int32 GetParameterCount() const { return PropertyContexts.Num(); }
+	void AddReferencedObjects(FReferenceCollector& Collector);
+};
+
 USTRUCT(BlueprintType)
 struct GAMEEVENTSYSTEM_API FEventId
 {
@@ -47,7 +98,7 @@ struct GAMEEVENTSYSTEM_API FEventId
 	FGameplayTag Tag;
 
 	/** String format event identifier, format: "A.B.C" */
-	UPROPERTY(BlueprintReadWrite, Category="GameEventSystem")
+	UPROPERTY(BlueprintReadWrite, Category = "GameEventSystem")
 	FString Key;
 
 	FEventId() = default;
@@ -114,7 +165,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 {
 	TWeakObjectPtr<> Receiver;
 	FString FunctionName;
-	UFunction* Function;
+	TWeakObjectPtr<UFunction> Function;
 	FEventPropertyDelegate PropertyDelegate;
 	TFunction<void(const FPropertyContext&)> LambdaFunction;
 
@@ -140,7 +191,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 			return true;
 		}
 
-		return Function != nullptr;
+		return Function.IsValid();
 	}
 
 	bool LinkFunction()
@@ -151,7 +202,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 		}
 
 		Function = Receiver->FindFunction(FName(*FunctionName));
-		return Function != nullptr;
+		return Function.IsValid();
 	}
 
 	bool IsBoundToDelegate() const
@@ -172,6 +223,36 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 		return LambdaFunction != nullptr;
 	}
 
+	uint8 GetListenerKind() const
+	{
+		if (LambdaFunction != nullptr)
+		{
+			return 1;
+		}
+		if (PropertyDelegate.IsBound())
+		{
+			return 2;
+		}
+		return 0;
+	}
+
+	FString GetCanonicalIdentifier() const
+	{
+		if (!FunctionName.IsEmpty())
+		{
+			return FunctionName;
+		}
+		if (PropertyDelegate.IsBound())
+		{
+			return PropertyDelegate.GetFunctionName().ToString();
+		}
+		if (UFunction* FuncPtr = Function.Get())
+		{
+			return FuncPtr->GetName();
+		}
+		return FString();
+	}
+
 	bool operator==(const FListenerContext& Other) const
 	{
 		if (Receiver != Other.Receiver)
@@ -179,41 +260,35 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 			return false;
 		}
 
-		// For non-empty function names, compare function names (applies to both Lambda and regular functions)
-		if (!FunctionName.IsEmpty() && !Other.FunctionName.IsEmpty())
+		const uint8 KindA = GetListenerKind();
+		const uint8 KindB = Other.GetListenerKind();
+		if (KindA != KindB)
 		{
-			return FunctionName == Other.FunctionName;
+			// Allow matching a FunctionName-only removal query against a Lambda listener by unique FunctionName
+			if (!FunctionName.IsEmpty() && !Other.FunctionName.IsEmpty())
+			{
+				return FunctionName == Other.FunctionName;
+			}
+			return false;
 		}
 
-		// For UFunction, compare function pointers (when function name is empty or one of them is empty)
-		if (Function && Other.Function)
+		const FString IdA = GetCanonicalIdentifier();
+		const FString IdB = Other.GetCanonicalIdentifier();
+		if (!IdA.IsEmpty() && !IdB.IsEmpty())
 		{
-			return Function == Other.Function;
+			return IdA == IdB;
 		}
 
-		// For delegates, compare delegate object function names
-		if (PropertyDelegate.IsBound() && Other.PropertyDelegate.IsBound())
-		{
-			return PropertyDelegate.GetFunctionName() == Other.PropertyDelegate.GetFunctionName();
-		}
-
-		// For Lambda functions, compare TFunction object addresses
-		if (LambdaFunction && Other.LambdaFunction)
+		if (KindA == 1)
 		{
 			return &LambdaFunction == &Other.LambdaFunction;
 		}
 
-		// Special case: one has function name, another has function pointer, but function name matches the function pointer's name
-		if (!FunctionName.IsEmpty() && Other.Function)
+		if (KindA == 0 && Function.IsValid() && Other.Function.IsValid())
 		{
-			return FunctionName == Other.Function->GetName();
-		}
-		if (Function && !Other.FunctionName.IsEmpty())
-		{
-			return Function->GetName() == Other.FunctionName;
+			return Function.Get() == Other.Function.Get();
 		}
 
-		// If none of the above conditions are met, consider them unequal
 		return false;
 	}
 
@@ -228,38 +303,22 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 
 	FString GetName() const
 	{
-		return PropertyDelegate.IsBound()
-				? PropertyDelegate.GetFunctionName().ToString()
-				: (!FunctionName.IsEmpty() ? FunctionName : TEXT("Lambda"));
+		const FString Id = GetCanonicalIdentifier();
+		return !Id.IsEmpty() ? Id : TEXT("Lambda");
 	}
 
 	friend uint32 GetTypeHash(const FListenerContext& Listener)
 	{
 		uint32 Hash = GetTypeHash(Listener.Receiver);
-
-		// Generate different hash values for different types of listeners
-		if (Listener.LambdaFunction != nullptr)
+		const FString CanonicalId = Listener.GetCanonicalIdentifier();
+		if (!CanonicalId.IsEmpty())
 		{
-			// Generate hash using Lambda function object address
-			Hash ^= PointerHash(&Listener.LambdaFunction) ^ 0x55555555;
+			Hash = HashCombine(Hash, GetTypeHash(CanonicalId));
 		}
-		else if (Listener.PropertyDelegate.IsBound())
+		else if (Listener.LambdaFunction != nullptr)
 		{
-			// Generate hash using delegate object address
-			Hash ^= PointerHash(&Listener.PropertyDelegate) ^ 0xAAAAAAAA;
+			Hash = HashCombine(Hash, PointerHash(&Listener.LambdaFunction));
 		}
-		else if (Listener.Function != nullptr)
-		{
-			// Generate hash using UFunction pointer
-			Hash ^= GetTypeHash(Listener.Function) ^ 0x33333333;
-		}
-
-		// If there's a function name, include it in hash calculation
-		if (!Listener.FunctionName.IsEmpty())
-		{
-			Hash ^= GetTypeHash(Listener.FunctionName);
-		}
-
 		return Hash;
 	}
 };
@@ -269,9 +328,7 @@ struct GAMEEVENTSYSTEM_API FListener
 	FEventId EventId;
 	FListenerContext Listener;
 
-	FListener()
-	{
-	}
+	FListener() = default;
 
 	bool operator==(const FListener& Other) const
 	{
@@ -301,7 +358,11 @@ struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 {
 	TArray<FListenerContext> Listeners;
 
+	/** Transient parameter references used during synchronous SendEvent dispatch. */
 	TArray<FPropertyContext> PropertyContexts;
+
+	/** Owned deep-copied parameter storage for pinned events (safe across stack unwind and GC). */
+	TSharedPtr<FPinnedEventPayload> PinnedPayload;
 
 	FListenerContext* SpecificTarget;
 
@@ -332,11 +393,19 @@ struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 
 	int32 GetParameterCount() const
 	{
+		if (PinnedPayload.IsValid())
+		{
+			return PinnedPayload->GetParameterCount();
+		}
 		return PropertyContexts.Num();
 	}
 
 	bool HasValidParameters() const
 	{
+		if (PinnedPayload.IsValid())
+		{
+			return PinnedPayload->HasValidParameters();
+		}
 		return PropertyContexts.Num() > 0;
 	}
 };

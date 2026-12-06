@@ -12,5 +12,6 @@ public:
 private:
 #if WITH_EDITOR
 	FDelegateHandle BeginPieDelegate;
+	FDelegateHandle EndPieDelegate;
 #endif
 };

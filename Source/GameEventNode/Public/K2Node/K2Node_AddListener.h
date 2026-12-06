@@ -32,6 +32,12 @@ public:
 	virtual void PinTypeChanged(UEdGraphPin* Pin) override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 
+	/**
+	 * Pure read-only extraction of this node's declared event name and parameter signature.
+	 * Safe to call from AssetRegistry tag gathering without mutating global manager state.
+	 */
+	bool ExtractEventSignature(FString& OutEventName, FEventTypeInfo& OutTypeInfo) const;
+
 protected:
 	virtual bool CheckUpdatePinCondition(const UEdGraphPin* Pin) const override;
 	virtual void UpdatePinVisibility() override;
@@ -44,6 +50,7 @@ protected:
 	void CreateDataConversionNodes(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph, const UK2Node_CustomEvent* WrapperEventNode);
 
 private:
+	UClass* ResolveTargetClassForFunction() const;
 	void AddDataTypePinAtIndex(const int32 Index = -1);
 	void RemoveDataTypePinAtIndex(const int32 Index = -1);
 	TArray<UEdGraphPin*> GetAllDataTypePins() const;

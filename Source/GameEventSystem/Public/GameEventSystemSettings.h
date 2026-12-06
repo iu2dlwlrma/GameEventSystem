@@ -15,7 +15,6 @@ public:
 	//~ Begin UDeveloperSettings Interface
 	virtual FText GetSectionText() const override;
 	virtual FText GetSectionDescription() const override;
-#if WITH_EDITOR
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif

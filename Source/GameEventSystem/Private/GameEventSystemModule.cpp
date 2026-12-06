@@ -1,5 +1,6 @@
 #include "GameEventSystemModule.h"
 #include "GameEventManager.h"
+#include "GameEventPropertyHelper.h"
 #include "GameEventSystemSettings.h"
 #include "Logger.h"
 
@@ -42,13 +43,22 @@ void FGameEventSystemModule::StartupModule()
 			Manager->Clear();
 			GES_LOG_VERY_VERBOSE(TEXT("Cleanup completed"));
 		}
-		else
+	});
+
+	// Also clear on EndPIE so pinned UObject references are released before PIE GC leak checks run.
+	EndPieDelegate = FEditorDelegates::EndPIE.AddLambda([](bool bIsSimulating)
+	{
+		GES_LOG_VERY_VERBOSE(TEXT("PIE shutdown detected, cleaning up..."));
+
+		const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get();
+		if (Manager.IsValid())
 		{
-			GES_LOG_WARNING(TEXT("Unable to get GameEventManager instance, skipping cleanup"));
+			Manager->Clear();
+			GES_LOG_VERY_VERBOSE(TEXT("EndPIE cleanup completed"));
 		}
 	});
 
-	GES_LOG_VERY_VERBOSE(TEXT("PIE begin delegate registered"));
+	GES_LOG_VERY_VERBOSE(TEXT("PIE begin/end delegates registered"));
 #endif
 
 	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module startup completed"));
@@ -58,20 +68,22 @@ void FGameEventSystemModule::ShutdownModule()
 {
 	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module is shutting down..."));
 
-	const TSharedPtr<FGameEventManager> EventManager = FGameEventManager::Get();
-	if (EventManager.IsValid())
-	{
-		EventManager->Clear();
-		GES_LOG_VERY_VERBOSE(TEXT("Cleanup completed"));
-	}
-
 #if WITH_EDITOR
 	if (BeginPieDelegate.IsValid())
 	{
 		FEditorDelegates::BeginPIE.Remove(BeginPieDelegate);
-		GES_LOG_VERY_VERBOSE(TEXT("PIE begin delegate removed"));
+		BeginPieDelegate.Reset();
+	}
+	if (EndPieDelegate.IsValid())
+	{
+		FEditorDelegates::EndPIE.Remove(EndPieDelegate);
+		EndPieDelegate.Reset();
 	}
 #endif
+
+	// Release manager (and its FGCObject registration + pinned payloads) before clearing cached FProperties.
+	FGameEventManager::Shutdown();
+	FGameEventPropertyCache::Get().Clear();
 
 	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module shutdown completed"));
 }

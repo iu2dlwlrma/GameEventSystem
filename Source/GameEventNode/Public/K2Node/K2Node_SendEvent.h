@@ -19,10 +19,13 @@ public:
 	virtual void ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>& OldPins) override;
 	virtual void ExpandNode(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph) override;
 	virtual void DestroyNode() override;
-	
+	virtual void BeginDestroy() override;
+
 protected:
 	void RefreshPinTypes();
-	
+	void UpdateEventTypeNotificationBinding();
+	void UnbindEventTypeNotification();
+
 private:
 	void SafeRemovePin(UEdGraphPin* PinToRemove);
 	UEdGraphPin* CreateParamDataPinAtIndex(const int32 Index, const FName PinCategory);
@@ -35,5 +38,5 @@ private:
 	UEdGraphPin* GetParamDataPin() const;
 #pragma endregion
 
-	uint8 bIsBindSuccess:1;
+	FString BoundEventName;
 };

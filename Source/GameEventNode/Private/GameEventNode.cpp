@@ -1,5 +1,6 @@
 ﻿#include "Modules/ModuleManager.h"
 #include "GameEventNodeLog.h"
+#include "GameEventTypeManager.h"
 #include "GraphEditor/GraphNodeFactory.h"
 
 DEFINE_LOG_CATEGORY(LogGameEventNode);
@@ -10,6 +11,8 @@ public:
 	virtual void StartupModule() override
 	{
 		UE_LOG_GAS_INFO(TEXT("GameEventNode module is starting..."));
+
+		FGameEventTypeManager::Get()->Initialize();
 
 		GraphNodeFactory = MakeShareable(new FGameEventGraphNodeFactory());
 
@@ -40,6 +43,8 @@ public:
 		{
 			UE_LOG_GAS_WARNING(TEXT("GameEventNodeGraphNodeFactory is already null, skipping unregister operation"));
 		}
+
+		FGameEventTypeManager::Destroy();
 
 		UE_LOG_GAS_INFO(TEXT("GameEventNode module shutdown completed"));
 	}

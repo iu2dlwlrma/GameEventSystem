@@ -1,4 +1,5 @@
 #include "K2Node/K2Node_HasEvent.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeUtils.h"
 #include "KismetCompiler.h"
 #include "EdGraph/EdGraphPin.h"
@@ -51,7 +52,7 @@ void UK2Node_HasEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGr
 	static const FName WorldContextObjectParamName(TEXT("WorldContextObject"));
 	static const FName EventNameParamName(TEXT("EventName"));
 
-	const UFunction* HasEventFunction = UGameEventNodeUtils::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, HasEvent));
+	const UFunction* HasEventFunction = UGameEventBlueprintLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, HasEvent));
 
 	if (!HasEventFunction)
 	{
@@ -60,7 +61,7 @@ void UK2Node_HasEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGr
 	}
 
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-	CallFuncNode->FunctionReference.SetExternalMember(HasEventFunction->GetFName(), UGameEventNodeUtils::StaticClass());
+	CallFuncNode->FunctionReference.SetExternalMember(HasEventFunction->GetFName(), UGameEventBlueprintLibrary::StaticClass());
 	CallFuncNode->AllocateDefaultPins();
 
 	if (UEdGraphPin* CallFuncSelfPin = CallFuncNode->FindPin(WorldContextObjectParamName))

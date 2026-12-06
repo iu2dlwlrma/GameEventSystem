@@ -3,20 +3,22 @@
 #include "Logger.h"
 #include "Engine/World.h"
 #include "UObject/UnrealType.h"
-#include <atomic>
 
+FCriticalSection FGameEventManager::SingletonCriticalSection;
 TSharedPtr<FGameEventManager> FGameEventManager::PrivateDefaultManager = nullptr;
 
-FGameEventManager::FGameEventManager() : LambdaListenerIdCounter(1) // Start from 1 to ensure ID is never 0
+FGameEventManager::FGameEventManager() : LambdaListenerIdCounter(1)
 {
 }
 
 FGameEventManager::~FGameEventManager()
 {
+	Clear();
 }
 
 TSharedPtr<FGameEventManager> FGameEventManager::Get()
 {
+	FScopeLock Lock(&SingletonCriticalSection);
 	if (!PrivateDefaultManager.IsValid())
 	{
 		PrivateDefaultManager = MakeShared<FGameEventManager>();
@@ -24,6 +26,21 @@ TSharedPtr<FGameEventManager> FGameEventManager::Get()
 	}
 
 	return PrivateDefaultManager;
+}
+
+void FGameEventManager::Shutdown()
+{
+	TSharedPtr<FGameEventManager> ManagerToReset;
+	{
+		FScopeLock Lock(&SingletonCriticalSection);
+		ManagerToReset = MoveTemp(PrivateDefaultManager);
+	}
+
+	if (ManagerToReset.IsValid())
+	{
+		ManagerToReset->Clear();
+		ManagerToReset.Reset();
+	}
 }
 
 void FGameEventManager::Clear()
@@ -42,6 +59,24 @@ void FGameEventManager::Clear()
 	GES_LOG_DISPLAY(TEXT("GameEventManager cleanup completed - cleared %d events, %d receivers, %d LambdaListeners"), EventCount, ReceiverCount, LambdaListenerCount);
 }
 
+void FGameEventManager::AddReferencedObjects(FReferenceCollector& Collector)
+{
+	FScopeLock Lock(&CriticalSection);
+
+	for (TPair<FEventId, FEventContext>& Pair : EventMap)
+	{
+		if (Pair.Value.bPinned && Pair.Value.PinnedPayload.IsValid())
+		{
+			Pair.Value.PinnedPayload->AddReferencedObjects(Collector);
+		}
+	}
+}
+
+FString FGameEventManager::GetReferencerName() const
+{
+	return TEXT("FGameEventManager");
+}
+
 #pragma region "static"
 
 void FGameEventManager::GetFunctionParameters(const UFunction* Function, TArray<FProperty*>& OutParamProperties)
@@ -51,14 +86,8 @@ void FGameEventManager::GetFunctionParameters(const UFunction* Function, TArray<
 		return;
 	}
 
-	// Iterate through all properties of the function.
-	// The loop condition correctly filters for parameters (`CPF_Parm`) and stops when it encounters
-	// a non-parameter property (like a local variable) or the return value.
 	for (TFieldIterator<FProperty> PropIt(Function); PropIt && (PropIt->PropertyFlags & CPF_Parm); ++PropIt)
 	{
-		// A function's input parameter is any parameter that is NOT an output parameter.
-		// This correctly includes pass-by-value (e.g., int32) and const-ref (e.g., const FString&) parameters,
-		// while excluding non-const ref (e.g., FString& OutName) and return parameters.
 		if (!PropIt->HasAnyPropertyFlags(CPF_OutParm) || PropIt->HasAnyPropertyFlags(CPF_ReferenceParm))
 		{
 			OutParamProperties.Add(*PropIt);
@@ -77,11 +106,10 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 	TArray<FProperty*> FunctionParams;
 	GetFunctionParameters(Function, FunctionParams);
 
-	const FString& FunctionName = Function->GetName();
+	const FString FunctionName = Function->GetName();
 	const int32 ExpectedParamCount = FunctionParams.Num();
 	const int32 ProvidedParamCount = PropertyContexts.Num();
 
-	// Check for an exact match of parameter counts.
 	if (ProvidedParamCount != ExpectedParamCount)
 	{
 		GES_LOG_WARNING(TEXT("Event[%s] - Parameter count mismatch: expected %d, but got %d."),
@@ -91,7 +119,6 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 		return false;
 	}
 
-	// Validate provided parameters type by type
 	for (int32 i = 0; i < ProvidedParamCount; ++i)
 	{
 		const FProperty* ExpectedProperty = FunctionParams[i];
@@ -99,12 +126,12 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 
 		if (!IsParameterCompatible(ExpectedProperty, ProvidedProperty))
 		{
-			const FString ExpectedTypeName = ExpectedProperty->GetCPPType();
-			const FString ProvidedTypeName = ProvidedProperty->GetCPPType();
+			const FString ExpectedTypeName = ExpectedProperty ? ExpectedProperty->GetCPPType() : TEXT("Null");
+			const FString ProvidedTypeName = ProvidedProperty ? ProvidedProperty->GetCPPType() : TEXT("Null");
 			GES_LOG_WARNING(TEXT("Event[%s] - Parameter[%d] ('%s') type mismatch. Expected compatible with '%s', but got '%s'."),
 			                *FunctionName,
 			                i,
-			                *ExpectedProperty->GetName(),
+			                ExpectedProperty ? *ExpectedProperty->GetName() : TEXT("Null"),
 			                *ExpectedTypeName,
 			                *ProvidedTypeName);
 			return false;
@@ -121,40 +148,36 @@ bool FGameEventManager::IsParameterCompatible(const FProperty* ExpectedParam, co
 		return false;
 	}
 
-	// Array type
 	if (const FArrayProperty* ExpectedArray = CastField<FArrayProperty>(ExpectedParam))
 	{
 		if (const FArrayProperty* ProvidedArray = CastField<FArrayProperty>(ProvidedParam))
 		{
-			// RECURSIVE CHECK: The compatibility of the array depends on the compatibility of its inner elements.
 			return IsParameterCompatible(ExpectedArray->Inner, ProvidedArray->Inner);
 		}
+		return false;
 	}
-	// Set type
 	else if (const FSetProperty* ExpectedSet = CastField<FSetProperty>(ExpectedParam))
 	{
 		if (const FSetProperty* ProvidedSet = CastField<FSetProperty>(ProvidedParam))
 		{
-			// RECURSIVE CHECK
 			return IsParameterCompatible(ExpectedSet->ElementProp, ProvidedSet->ElementProp);
 		}
+		return false;
 	}
-	// Map type
 	else if (const FMapProperty* ExpectedMap = CastField<FMapProperty>(ExpectedParam))
 	{
 		if (const FMapProperty* ProvidedMap = CastField<FMapProperty>(ProvidedParam))
 		{
-			// RECURSIVE CHECK for both key and value.
 			return IsParameterCompatible(ExpectedMap->KeyProp, ProvidedMap->KeyProp) &&
 			       IsParameterCompatible(ExpectedMap->ValueProp, ProvidedMap->ValueProp);
 		}
+		return false;
 	}
-	// Byte Enum
 	else if (const FByteProperty* ExpectedByte = CastField<FByteProperty>(ExpectedParam))
 	{
-		if (const FEnumProperty* ProvidedByte = CastField<FEnumProperty>(ProvidedParam))
+		if (const FEnumProperty* ProvidedEnum = CastField<FEnumProperty>(ProvidedParam))
 		{
-			if (ExpectedByte->Enum == ProvidedByte->GetEnum())
+			if (ExpectedByte->Enum == nullptr || ExpectedByte->Enum == ProvidedEnum->GetEnum())
 			{
 				return true;
 			}
@@ -164,83 +187,78 @@ bool FGameEventManager::IsParameterCompatible(const FProperty* ExpectedParam, co
 	{
 		if (const FByteProperty* ProvidedByte = CastField<FByteProperty>(ProvidedParam))
 		{
-			// Todo ProvidedByte->Enum Always nullptr
-			// if (ExpectedEnum->GetEnum() == ProvidedByte->Enum)
-			// {
-			// 	return true;
-			// }
-			return true;
+			if (ProvidedByte->Enum == nullptr || ExpectedEnum->GetEnum() == ProvidedByte->Enum)
+			{
+				return true;
+			}
 		}
 	}
-	// check for an exact class match (e.g., FIntProperty == FIntProperty).
-	// This is fast and covers most primitive types.
+
 	if (ExpectedParam->GetClass() == ProvidedParam->GetClass())
 	{
-		// For complex types that matched their class, we must check their inner types.
-		// Object/Class properties: Check for class compatibility (inheritance).
 		if (const FObjectProperty* ExpectedObj = CastField<FObjectProperty>(ExpectedParam))
 		{
 			const FObjectProperty* ProvidedObj = CastField<FObjectProperty>(ProvidedParam);
-			// This correctly handles cases where an AActor is expected and an APawn is provided.
-			return ProvidedObj && ProvidedObj->PropertyClass->IsChildOf(ExpectedObj->PropertyClass);
+			return ProvidedObj && ProvidedObj->PropertyClass && ExpectedObj->PropertyClass &&
+			       ProvidedObj->PropertyClass->IsChildOf(ExpectedObj->PropertyClass);
 		}
 
-		// Struct properties: Must be the exact same struct type.
 		if (const FStructProperty* ExpectedStruct = CastField<FStructProperty>(ExpectedParam))
 		{
 			const FStructProperty* ProvidedStruct = CastField<FStructProperty>(ProvidedParam);
 			return ProvidedStruct && ExpectedStruct->Struct == ProvidedStruct->Struct;
 		}
 
-		// Enum properties: Must be the exact same enum.
 		if (const FEnumProperty* ExpectedEnum = CastField<FEnumProperty>(ExpectedParam))
 		{
 			const FEnumProperty* ProvidedEnum = CastField<FEnumProperty>(ProvidedParam);
 			return ProvidedEnum && ExpectedEnum->GetEnum() == ProvidedEnum->GetEnum();
 		}
 
-		// For all other types with matching classes (FIntProperty, FFloatProperty, etc.), they are compatible.
 		return true;
 	}
 
-	// By default, if none of the above conditions are met, the types are not compatible.
-	// We avoid the overly permissive numeric check from the original code.
 	return false;
 }
 
 void FGameEventManager::RemoveListenerFromEvent(const FEventId& EventId, const FListenerContext& Listener)
 {
-	if (!EventMap.Contains(EventId))
+	FEventContext* TargetEvent = EventMap.Find(EventId);
+	if (!TargetEvent)
 	{
 		return;
 	}
 
-	FEventContext& TargetEvent = EventMap[EventId];
-
-	// Iterate backwards to safely remove elements
-	for (int32 i = TargetEvent.Listeners.Num() - 1; i >= 0; --i)
+	for (int32 i = TargetEvent->Listeners.Num() - 1; i >= 0; --i)
 	{
-		const FListenerContext& CurrentListener = TargetEvent.Listeners[i];
+		const FListenerContext& CurrentListener = TargetEvent->Listeners[i];
 
 		if (!CurrentListener.Receiver.IsValid())
 		{
-			TargetEvent.Listeners.RemoveAt(i);
+			if (CurrentListener.LambdaFunction != nullptr && !CurrentListener.FunctionName.IsEmpty())
+			{
+				LambdaListenerMap.Remove(CurrentListener.FunctionName);
+			}
+			TargetEvent->Listeners.RemoveAt(i);
 			continue;
 		}
 
 		if (CurrentListener == Listener)
 		{
-			TargetEvent.Listeners.RemoveAt(i);
-
-			// Update receiver mapping table
-			if (UObject* ReceiverObj = Listener.Receiver.Get())
+			if (CurrentListener.IsBoundToLambda() && !CurrentListener.FunctionName.IsEmpty())
 			{
-				if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverObj))
+				LambdaListenerMap.Remove(CurrentListener.FunctionName);
+			}
+
+			if (UObject* ReceiverObj = CurrentListener.Receiver.Get())
+			{
+				const FObjectKey ReceiverKey(ReceiverObj);
+				if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverKey))
 				{
 					for (int32 j = Contexts->Num() - 1; j >= 0; --j)
 					{
 						const FListener& Context = (*Contexts)[j];
-						if (Context.EventId == EventId && Context.Listener == Listener)
+						if (Context.EventId == EventId && Context.Listener == CurrentListener)
 						{
 							Contexts->RemoveAt(j);
 							break;
@@ -249,16 +267,17 @@ void FGameEventManager::RemoveListenerFromEvent(const FEventId& EventId, const F
 
 					if (Contexts->Num() == 0)
 					{
-						ReceiverMap.Remove(ReceiverObj);
+						ReceiverMap.Remove(ReceiverKey);
 					}
 				}
 			}
+
+			TargetEvent->Listeners.RemoveAt(i);
 			break;
 		}
 	}
 
-	// Check if event still has listeners, delete event if not
-	if (TargetEvent.Listeners.Num() == 0 && !TargetEvent.bPinned)
+	if (TargetEvent->Listeners.Num() == 0 && !TargetEvent->bPinned)
 	{
 		EventMap.Remove(EventId);
 	}
@@ -266,7 +285,7 @@ void FGameEventManager::RemoveListenerFromEvent(const FEventId& EventId, const F
 
 #pragma endregion "static"
 
-#pragma region  "Listener"
+#pragma region "Listener"
 
 #pragma region "Add"
 void FGameEventManager::AddListener(const FEventId& EventId, const FListenerContext& Listener)
@@ -283,67 +302,70 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 		return;
 	}
 
-	FScopeLock Lock(&CriticalSection);
-
-	if (!EventMap.Contains(EventId))
-	{
-		CreateEvent(EventId);
-	}
-
 	FListenerContext NewListener = Listener;
-	if (!NewListener.IsBoundToDelegate() && !NewListener.IsBoundToLambda())
+	bool bShouldTriggerPinned = false;
+	TSharedPtr<FPinnedEventPayload> PinnedPayloadSnapshot;
+
 	{
-		if (!NewListener.LinkFunction())
+		FScopeLock Lock(&CriticalSection);
+
+		if (!NewListener.IsBoundToDelegate() && !NewListener.IsBoundToLambda())
 		{
-			GES_LOG_ERROR(TEXT("Event[%s] - Listener registration failed - Cannot link function: %s"),
-			              *EventId.GetName(),
-			              *NewListener.ToString());
+			if (!NewListener.LinkFunction())
+			{
+				GES_LOG_ERROR(TEXT("Event[%s] - Listener registration failed - Cannot link function: %s"),
+				              *EventId.GetName(),
+				              *NewListener.ToString());
+				return;
+			}
+		}
+
+		if (!EventMap.Contains(EventId))
+		{
+			CreateEventLocked(EventId);
+		}
+
+		FEventContext& TargetEvent = EventMap[EventId];
+
+		if (TargetEvent.Listeners.Contains(NewListener))
+		{
+			GES_LOG_WARNING(TEXT("Event[%s] - Listener already exists, skipping duplicate registration: %s"),
+			                *EventId.GetName(),
+			                *NewListener.ToString());
 			return;
+		}
+
+		TargetEvent.Listeners.Add(NewListener);
+
+		FListener ListenerRecord;
+		ListenerRecord.EventId = EventId;
+		ListenerRecord.Listener = NewListener;
+
+		const FObjectKey ReceiverKey(NewListener.Receiver.Get());
+		ReceiverMap.FindOrAdd(ReceiverKey).Add(ListenerRecord);
+
+		if (NewListener.IsBoundToLambda() && !NewListener.FunctionName.IsEmpty())
+		{
+			LambdaListenerMap.Add(NewListener.FunctionName, NewListener);
+		}
+
+		GES_LOG_DISPLAY(TEXT("Event[%s] - Listener registered successfully -> %s"), *EventId.GetName(), *NewListener.ToString());
+
+		if (TargetEvent.bPinned)
+		{
+			bShouldTriggerPinned = true;
+			PinnedPayloadSnapshot = TargetEvent.PinnedPayload;
 		}
 	}
 
-	FEventContext& TargetEvent = EventMap[EventId];
-
-	if (TargetEvent.Listeners.Contains(NewListener))
-	{
-		GES_LOG_WARNING(TEXT("Event[%s] - Listener already exists, skipping duplicate registration: %s"),
-		                *EventId.GetName(),
-		                *NewListener.ToString());
-		return;
-	}
-
-	TargetEvent.Listeners.Add(NewListener);
-
-	// Update receiver mapping table
-	FListener ListenerContext;
-	ListenerContext.EventId = EventId;
-	ListenerContext.Listener = NewListener;
-
-	TArray<FListener>* ReceiverListeners = ReceiverMap.Find(NewListener.Receiver.Get());
-	if (!ReceiverListeners)
-	{
-		ReceiverMap.Add(NewListener.Receiver.Get(), TArray<FListener>());
-		ReceiverListeners = ReceiverMap.Find(NewListener.Receiver.Get());
-	}
-
-	ReceiverListeners->Add(ListenerContext);
-
-	// If it's a Lambda listener, add it to Lambda mapping table
-	if (NewListener.IsBoundToLambda() && !NewListener.FunctionName.IsEmpty())
-	{
-		LambdaListenerMap.Add(NewListener.FunctionName, NewListener);
-	}
-
-	GES_LOG_DISPLAY(TEXT("Event[%s] - Listener registered successfully -> %s"), *EventId.GetName(), *NewListener.ToString());
-
-	// Handle immediate trigger for pinned events
-	if (TargetEvent.bPinned)
+	// Dispatch pinned event outside the lock so callbacks can safely mutate listeners or unpin.
+	if (bShouldTriggerPinned && NewListener.IsValid())
 	{
 		GES_LOG_DISPLAY(TEXT("Event[%s] - Pinned event detected, preparing to send to new listener"), *EventId.GetName());
 
-		if (TargetEvent.HasValidParameters())
+		if (PinnedPayloadSnapshot.IsValid() && PinnedPayloadSnapshot->HasValidParameters())
 		{
-			SendSpecificEventInternal(&NewListener, TargetEvent);
+			SendPropertyEvent(&NewListener, EventId, PinnedPayloadSnapshot->PropertyContexts);
 		}
 		else
 		{
@@ -365,7 +387,6 @@ void FGameEventManager::AddListenerFunction(const FEventId& EventId, UObject* Re
 	Listener.Receiver = Receiver;
 	Listener.FunctionName = FunctionName;
 
-	// Try to link function
 	if (Listener.LinkFunction())
 	{
 		AddListener(EventId, Listener);
@@ -385,25 +406,28 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, const FListenerC
 {
 	FScopeLock Lock(&CriticalSection);
 
-	if (!EventMap.Contains(EventId))
+	FEventContext* TargetEvent = EventMap.Find(EventId);
+	if (!TargetEvent)
 	{
 		GES_LOG_WARNING(TEXT("Event[%s] - Attempting to remove listener from non-existent event"), *EventId.GetName());
 		return;
 	}
 
-	FEventContext& TargetEvent = EventMap[EventId];
-	const int32 OriginalListenerCount = TargetEvent.Listeners.Num();
+	const int32 OriginalListenerCount = TargetEvent->Listeners.Num();
 	int32 RemovedCount = 0;
 	int32 InvalidRemovedCount = 0;
 
-	// Iterate backwards to safely remove elements
 	for (int32 i = OriginalListenerCount - 1; i >= 0; --i)
 	{
-		const FListenerContext& CurrentListener = TargetEvent.Listeners[i];
+		const FListenerContext& CurrentListener = TargetEvent->Listeners[i];
 
 		if (!CurrentListener.Receiver.IsValid())
 		{
-			TargetEvent.Listeners.RemoveAt(i);
+			if (CurrentListener.LambdaFunction != nullptr && !CurrentListener.FunctionName.IsEmpty())
+			{
+				LambdaListenerMap.Remove(CurrentListener.FunctionName);
+			}
+			TargetEvent->Listeners.RemoveAt(i);
 			InvalidRemovedCount++;
 			GES_LOG_DISPLAY(TEXT("Event[%s] - Cleaning up invalid listener, index: %d"), *EventId.GetName(), i);
 			continue;
@@ -411,17 +435,19 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, const FListenerC
 
 		if (CurrentListener == Listener)
 		{
-			TargetEvent.Listeners.RemoveAt(i);
+			const FListenerContext MatchedListener = CurrentListener;
+			TargetEvent->Listeners.RemoveAt(i);
 			RemovedCount++;
 
-			if (UObject* ReceiverObj = Listener.Receiver.Get())
+			if (UObject* ReceiverObj = MatchedListener.Receiver.Get())
 			{
-				if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverObj))
+				const FObjectKey ReceiverKey(ReceiverObj);
+				if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverKey))
 				{
 					for (int32 j = Contexts->Num() - 1; j >= 0; --j)
 					{
 						const FListener& Context = (*Contexts)[j];
-						if (Context.EventId == EventId && Context.Listener == Listener)
+						if (Context.EventId == EventId && Context.Listener == MatchedListener)
 						{
 							Contexts->RemoveAt(j);
 							break;
@@ -430,27 +456,26 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, const FListenerC
 
 					if (Contexts->Num() == 0)
 					{
-						ReceiverMap.Remove(ReceiverObj);
+						ReceiverMap.Remove(ReceiverKey);
 						GES_LOG_DISPLAY(TEXT("Event[%s] All listeners for receiver [%s] have been removed, cleaning from mapping table"), *EventId.GetName(), *ReceiverObj->GetName());
 					}
 				}
 			}
 
-			// If it's a Lambda listener, also remove from Lambda mapping table
-			if (Listener.IsBoundToLambda() && !Listener.FunctionName.IsEmpty())
+			if (MatchedListener.IsBoundToLambda() && !MatchedListener.FunctionName.IsEmpty())
 			{
-				LambdaListenerMap.Remove(Listener.FunctionName);
+				LambdaListenerMap.Remove(MatchedListener.FunctionName);
 			}
 
-			GES_LOG_DISPLAY(TEXT("Event[%s] Listener removed successfully -> %s"), *EventId.GetName(), *Listener.ToString());
-
+			GES_LOG_DISPLAY(TEXT("Event[%s] Listener removed successfully -> %s"), *EventId.GetName(), *MatchedListener.ToString());
 			break;
 		}
 	}
 
 	if (RemovedCount > 0)
 	{
-		GES_LOG_DISPLAY(TEXT("Event[%s] - Listener removal completed - Removed %d target listeners, cleaned %d invalid listeners, current count: %d"), *EventId.GetName(), RemovedCount, InvalidRemovedCount, TargetEvent.Listeners.Num());
+		GES_LOG_DISPLAY(TEXT("Event[%s] - Listener removal completed - Removed %d target listeners, cleaned %d invalid listeners, current count: %d"),
+		                *EventId.GetName(), RemovedCount, InvalidRemovedCount, TargetEvent->Listeners.Num());
 	}
 	else if (InvalidRemovedCount > 0)
 	{
@@ -461,8 +486,7 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, const FListenerC
 		GES_LOG_WARNING(TEXT("Event[%s] - Listener to remove not found in [%s]"), *EventId.GetName(), *Listener.ToString());
 	}
 
-	// Check if event still has listeners, delete event if not
-	if (TargetEvent.Listeners.Num() == 0 && !TargetEvent.bPinned)
+	if (TargetEvent->Listeners.Num() == 0 && !TargetEvent->bPinned)
 	{
 		EventMap.Remove(EventId);
 		GES_LOG_DISPLAY(TEXT("Event[%s] - No listeners remaining, event deleted"), *EventId.GetName());
@@ -480,8 +504,6 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, UObject* Receive
 	FListenerContext Listener;
 	Listener.Receiver = Receiver;
 	Listener.FunctionName = FunctionName;
-
-	// Try to link function to get complete listener information
 	Listener.LinkFunction();
 
 	RemoveListener(EventId, Listener);
@@ -503,11 +525,10 @@ void FGameEventManager::RemoveAllListenersForReceiver(const FEventId& EventId, c
 		return;
 	}
 
-	// Call internal generic method, only process specified events
 	TSet<FEventId> EventsToProcess;
 	EventsToProcess.Add(EventId);
 
-	int32 RemovedCount = RemoveListenersForReceiverInternal(Receiver, &EventsToProcess);
+	const int32 RemovedCount = RemoveListenersForReceiverInternal(Receiver, &EventsToProcess);
 
 	if (RemovedCount > 0)
 	{
@@ -536,60 +557,139 @@ void FGameEventManager::RemoveLambdaListener(const FEventId& EventId, const FStr
 		return;
 	}
 
-	// Copy listener information and remove from mapping table
 	FListenerContext ListenerToRemove = *LambdaListener;
 	LambdaListenerMap.Remove(LambdaListenerId);
 
-	// Remove listener from event
 	RemoveListenerFromEvent(EventId, ListenerToRemove);
 
 	GES_LOG_DISPLAY(TEXT("Event[%s] - Lambda listener [%s] removed successfully"), *EventId.GetName(), *LambdaListenerId);
 }
-#pragma endregion  "Listener"
+#pragma endregion "Listener"
 
-#pragma region  "Send"
+#pragma region "Send"
 
 bool FGameEventManager::SendEvent(const FEventContext& EventContext)
 {
-	FScopeLock Lock(&CriticalSection);
-
-	if (!EventMap.Contains(EventContext.EventId))
+	if (!EventContext.EventId.IsValid())
 	{
-		CreateEvent(EventContext.EventId, EventContext.bPinned);
+		return false;
 	}
 
-	FEventContext& TargetEvent = EventMap[EventContext.EventId];
+	TArray<FListenerContext> ListenersSnapshot;
+	TSharedPtr<FPinnedEventPayload> PinnedSnapshot;
+	bool bHasSpecificTarget = false;
+	FListenerContext SpecificTargetSnapshot;
 
-	// Set multi-parameter context
-	TargetEvent.SetPropertyContexts(EventContext.PropertyContexts);
-
-	TargetEvent.bPinned = EventContext.bPinned;
-
-	if (TargetEvent.Listeners.Num() == 0)
 	{
-		if (TargetEvent.bPinned && TargetEvent.HasValidParameters())
+		FScopeLock Lock(&CriticalSection);
+
+		FEventContext* TargetEvent = EventMap.Find(EventContext.EventId);
+		if (!TargetEvent)
 		{
-			GES_LOG_DISPLAY(TEXT("Event[%s] - Pinned event saved with %d parameters, waiting for listener registration"), *EventContext.EventId.GetName(), TargetEvent.GetParameterCount());
+			if (!EventContext.bPinned && (!EventContext.SpecificTarget || !EventContext.SpecificTarget->IsValid()))
+			{
+				GES_LOG_WARNING(TEXT("Event[%s] - No listeners registered"), *EventContext.EventId.GetName());
+				return true;
+			}
+
+			CreateEventLocked(EventContext.EventId, EventContext.bPinned);
+			TargetEvent = EventMap.Find(EventContext.EventId);
+		}
+
+		TargetEvent->bPinned = EventContext.bPinned;
+		TargetEvent->PropertyContexts.Empty();
+
+		if (EventContext.bPinned)
+		{
+			TargetEvent->PinnedPayload = FPinnedEventPayload::Create(EventContext.PropertyContexts);
+			PinnedSnapshot = TargetEvent->PinnedPayload;
 		}
 		else
 		{
-			GES_LOG_WARNING(TEXT("Event[%s] - Pinned No listeners registered"), *EventContext.EventId.GetName());
+			TargetEvent->PinnedPayload.Reset();
+		}
+
+		if (EventContext.SpecificTarget && EventContext.SpecificTarget->IsValid())
+		{
+			bHasSpecificTarget = true;
+			SpecificTargetSnapshot = *EventContext.SpecificTarget;
+		}
+
+		// Snapshot valid listeners and prune stale/destroyed ones while locked
+		ListenersSnapshot.Reserve(TargetEvent->Listeners.Num());
+		for (int32 i = TargetEvent->Listeners.Num() - 1; i >= 0; --i)
+		{
+			if (!TargetEvent->Listeners[i].Receiver.IsValid())
+			{
+				const FListenerContext& Stale = TargetEvent->Listeners[i];
+				if (Stale.LambdaFunction != nullptr && !Stale.FunctionName.IsEmpty())
+				{
+					LambdaListenerMap.Remove(Stale.FunctionName);
+				}
+				TargetEvent->Listeners.RemoveAt(i);
+			}
+		}
+
+		ListenersSnapshot = TargetEvent->Listeners;
+
+		if (TargetEvent->Listeners.Num() == 0)
+		{
+			if (TargetEvent->bPinned)
+			{
+				if (TargetEvent->HasValidParameters())
+				{
+					GES_LOG_DISPLAY(TEXT("Event[%s] - Pinned event saved with %d parameters, waiting for listener registration"),
+					                *EventContext.EventId.GetName(), TargetEvent->GetParameterCount());
+				}
+				else
+				{
+					GES_LOG_DISPLAY(TEXT("Event[%s] - Pinned event saved (no parameters), waiting for listener registration"),
+					                *EventContext.EventId.GetName());
+				}
+			}
+			else
+			{
+				EventMap.Remove(EventContext.EventId);
+			}
+
+			if (!bHasSpecificTarget)
+			{
+				return true;
+			}
+		}
+	}
+
+	// Dispatch outside the critical section to prevent deadlocks and iterator invalidation on reentrant calls.
+	const TArray<FPropertyContext>& DispatchParams = PinnedSnapshot.IsValid()
+		? PinnedSnapshot->PropertyContexts
+		: EventContext.PropertyContexts;
+
+	if (bHasSpecificTarget)
+	{
+		if (SpecificTargetSnapshot.IsValid())
+		{
+			if (DispatchParams.Num() > 0)
+			{
+				SendPropertyEvent(&SpecificTargetSnapshot, EventContext.EventId, DispatchParams);
+			}
+			else
+			{
+				SendEventInternal(&SpecificTargetSnapshot);
+			}
 		}
 		return true;
 	}
 
-	for (FListenerContext& Listener : TargetEvent.Listeners)
+	for (const FListenerContext& Listener : ListenersSnapshot)
 	{
 		if (!Listener.IsValid())
 		{
 			continue;
 		}
-		if (TargetEvent.HasValidParameters())
+
+		if (DispatchParams.Num() > 0)
 		{
-			if (SendSpecificEventInternal(&Listener, TargetEvent))
-			{
-				break;
-			}
+			SendPropertyEvent(&Listener, EventContext.EventId, DispatchParams);
 		}
 		else
 		{
@@ -603,7 +703,7 @@ bool FGameEventManager::SendEvent(const FEventContext& EventContext)
 
 bool FGameEventManager::SendEventInternal(const FEventId& EventId, UObject* WorldContext, const bool bPinned, const TArray<FPropertyContext>& PropertyContexts)
 {
-	if (!WorldContext)
+	if (!WorldContext || !EventId.IsValid())
 	{
 		return false;
 	}
@@ -619,22 +719,26 @@ bool FGameEventManager::SendEventInternal(const FEventId& EventId, UObject* Worl
 
 void FGameEventManager::SendEventInternal(const FListenerContext* Listener)
 {
-	if (Listener->Function)
+	if (!Listener || !Listener->IsValid())
 	{
-		if (!ValidateFunctionParameters(Listener->Function, TArray<FPropertyContext>()))
+		return;
+	}
+
+	if (UFunction* Func = Listener->Function.Get())
+	{
+		if (!ValidateFunctionParameters(Func, TArray<FPropertyContext>()))
 		{
-			GES_LOG_WARNING(TEXT("Function[%s] has invalid parameters"), *Listener->Function->GetName());
+			GES_LOG_WARNING(TEXT("Function[%s] has invalid parameters"), *Func->GetName());
 			return;
 		}
-		Listener->Receiver->ProcessEvent(Listener->Function, nullptr);
+		if (UObject* ReceiverObj = Listener->Receiver.Get())
+		{
+			ReceiverObj->ProcessEvent(Func, nullptr);
+		}
 	}
 	else if (Listener->LambdaFunction)
 	{
-		// Zero-parameter Lambda call
 		FPropertyContext EmptyProperty;
-		EmptyProperty.Property = nullptr;
-		EmptyProperty.PropertyPtr = nullptr;
-
 		Listener->LambdaFunction(EmptyProperty);
 	}
 	else if (Listener->PropertyDelegate.IsBound())
@@ -643,28 +747,18 @@ void FGameEventManager::SendEventInternal(const FListenerContext* Listener)
 	}
 }
 
-bool FGameEventManager::SendSpecificEventInternal(const FListenerContext* Listener, const FEventContext& EventContext)
+void FGameEventManager::SendPropertyEvent(const FListenerContext* Listener, const FEventId& EventId, const TArray<FPropertyContext>& PropertyContexts)
 {
-	if (EventContext.PropertyContexts.Num() > 0 && EventContext.SpecificTarget && EventContext.SpecificTarget->IsValid())
+	if (!Listener || !Listener->IsValid())
 	{
-		SendPropertyEvent(EventContext.SpecificTarget, EventContext);
-		return true;
+		return;
 	}
-	SendPropertyEvent(Listener, EventContext);
-	return false;
-}
 
-void FGameEventManager::SendPropertyEvent(const FListenerContext* Listener, const FEventContext& EventContext)
-{
-	const FString EventKey = EventContext.EventId.GetName();
+	const FString EventKey = EventId.GetName();
 
-	// Use multi-parameter context
-	const TArray<FPropertyContext>& PropertyContexts = EventContext.PropertyContexts;
-
-	if (Listener->Function)
+	if (Listener->Function.IsValid())
 	{
 		SendFunctionEvent(Listener, PropertyContexts);
-
 		GES_LOG_DISPLAY(TEXT("Event[%s] -Triggered successfully -> %s"), *EventKey, *Listener->ToString());
 		return;
 	}
@@ -675,19 +769,11 @@ void FGameEventManager::SendPropertyEvent(const FListenerContext* Listener, cons
 
 		if (PropertyContexts.Num() > 0)
 		{
-			// For multi-parameter Lambda, we pass pointer to entire PropertyContexts array
-			// CreatePropertyWrapper will recognize this and extract all parameters
 			ParamProperty.Property = nullptr;
 			ParamProperty.PropertyPtr = const_cast<void*>(static_cast<const void*>(&PropertyContexts));
 		}
-		else
-		{
-			ParamProperty.Property = nullptr;
-			ParamProperty.PropertyPtr = nullptr;
-		}
 
 		Listener->LambdaFunction(ParamProperty);
-
 		GES_LOG_DISPLAY(TEXT("Event[%s] -Triggered successfully -> %s"), *EventKey, *Listener->ToString());
 		return;
 	}
@@ -701,27 +787,43 @@ void FGameEventManager::SendPropertyEvent(const FListenerContext* Listener, cons
 
 void FGameEventManager::SendFunctionEvent(const FListenerContext* Listener, const TArray<FPropertyContext>& PropertyContexts)
 {
-	// Check validity and compatibility of each parameter
-	if (!ValidateFunctionParameters(Listener->Function, PropertyContexts))
+	UFunction* Func = Listener ? Listener->Function.Get() : nullptr;
+	UObject* ReceiverObj = Listener ? Listener->Receiver.Get() : nullptr;
+	if (!Func || !ReceiverObj)
 	{
 		return;
 	}
 
-	uint8* ParamsBuffer = static_cast<uint8*>(FMemory::Malloc(Listener->Function->ParmsSize));
-	FMemory::Memzero(ParamsBuffer, Listener->Function->ParmsSize);
+	if (!ValidateFunctionParameters(Func, PropertyContexts))
+	{
+		return;
+	}
+
+	if (Func->ParmsSize == 0)
+	{
+		ReceiverObj->ProcessEvent(Func, nullptr);
+		return;
+	}
+
+	uint8* ParamsBuffer = static_cast<uint8*>(FMemory::Malloc(Func->ParmsSize));
+	FMemory::Memzero(ParamsBuffer, Func->ParmsSize);
+
+	// Initialize all function parameters (including out/return parms) properly before use
+	for (TFieldIterator<FProperty> PropIt(Func); PropIt && (PropIt->PropertyFlags & CPF_Parm); ++PropIt)
+	{
+		PropIt->InitializeValue_InContainer(ParamsBuffer);
+	}
 
 	TArray<FProperty*> Params;
-	GetFunctionParameters(Listener->Function, Params);
+	GetFunctionParameters(Func, Params);
 
-	// Use multi-parameter version of processing function
-	ProcessFunctionParameters(Params, PropertyContexts, ParamsBuffer, Listener->Function->GetName());
+	ProcessFunctionParameters(Params, PropertyContexts, ParamsBuffer, Func->GetName());
 
-	Listener->Receiver->ProcessEvent(Listener->Function, ParamsBuffer);
+	ReceiverObj->ProcessEvent(Func, ParamsBuffer);
 
-	// Clean up parameter memory
-	for (FProperty* Prop : Params)
+	for (TFieldIterator<FProperty> PropIt(Func); PropIt && (PropIt->PropertyFlags & CPF_Parm); ++PropIt)
 	{
-		Prop->DestroyValue_InContainer(ParamsBuffer);
+		PropIt->DestroyValue_InContainer(ParamsBuffer);
 	}
 	FMemory::Free(ParamsBuffer);
 }
@@ -733,24 +835,20 @@ void FGameEventManager::ProcessFunctionParameters(const TArray<FProperty*>& Para
 		return;
 	}
 
-	// Process multiple parameters
 	for (int32 ParamIndex = 0; ParamIndex < Params.Num(); ++ParamIndex)
 	{
 		FProperty* DestProperty = Params[ParamIndex];
 
-		// Check if there's a corresponding PropertyContext
-		if (ParamIndex < PropertyContexts.Num() && PropertyContexts[ParamIndex].Property.Get())
+		if (ParamIndex < PropertyContexts.Num() && PropertyContexts[ParamIndex].IsValid())
 		{
 			const FPropertyContext& PropertyContext = PropertyContexts[ParamIndex];
 
-			// Copy parameters when types match
 			if (DestProperty->GetClass() == PropertyContext.Property->GetClass())
 			{
 				CopyPropertyByType(DestProperty, PropertyContext, ParamsBuffer);
 			}
 			else
 			{
-				// Handle cases where types don't match exactly but are compatible
 				HandleCompatiblePropertyTypes(DestProperty, PropertyContext, ParamsBuffer);
 			}
 		}
@@ -761,85 +859,80 @@ void FGameEventManager::CopyPropertyByType(const FProperty* DestProperty, const 
 {
 	void* DestPtr = ParamsBuffer + DestProperty->GetOffset_ForUFunction();
 
-	// Choose appropriate copy method based on property type
-	if (const FMapProperty* MapProp = CastField<FMapProperty>(PropertyContext.Property.Get()))
+	if (const FMapProperty* SrcMapProp = CastField<FMapProperty>(PropertyContext.Property.Get()))
 	{
-		CopyMapProperty(MapProp, PropertyContext.PropertyPtr, DestPtr);
+		if (const FMapProperty* DestMapProp = CastField<FMapProperty>(DestProperty))
+		{
+			CopyMapProperty(SrcMapProp, DestMapProp, PropertyContext.PropertyPtr, DestPtr);
+		}
 	}
-	else if (const FSetProperty* SetProp = CastField<FSetProperty>(PropertyContext.Property.Get()))
+	else if (const FSetProperty* SrcSetProp = CastField<FSetProperty>(PropertyContext.Property.Get()))
 	{
-		CopySetProperty(SetProp, PropertyContext.PropertyPtr, DestPtr);
+		if (const FSetProperty* DestSetProp = CastField<FSetProperty>(DestProperty))
+		{
+			CopySetProperty(SrcSetProp, DestSetProp, PropertyContext.PropertyPtr, DestPtr);
+		}
 	}
-	else if (const FArrayProperty* ArrayProp = CastField<FArrayProperty>(PropertyContext.Property.Get()))
+	else if (const FArrayProperty* SrcArrayProp = CastField<FArrayProperty>(PropertyContext.Property.Get()))
 	{
-		CopyArrayProperty(ArrayProp, PropertyContext.PropertyPtr, DestPtr);
+		if (const FArrayProperty* DestArrayProp = CastField<FArrayProperty>(DestProperty))
+		{
+			CopyArrayProperty(SrcArrayProp, DestArrayProp, PropertyContext.PropertyPtr, DestPtr);
+		}
 	}
 	else
 	{
-		// For other property types, use standard copy
-		PropertyContext.Property->CopyCompleteValue(DestPtr, PropertyContext.PropertyPtr);
+		DestProperty->CopyCompleteValue(DestPtr, PropertyContext.PropertyPtr);
 	}
 }
 
-void FGameEventManager::CopyMapProperty(const FMapProperty* MapProp, const void* SrcPtr, void* DestPtr)
+void FGameEventManager::CopyMapProperty(const FMapProperty* SrcMapProp, const FMapProperty* DestMapProp, const void* SrcPtr, void* DestPtr)
 {
-	// Initialize target Map
-	MapProp->InitializeValue(DestPtr);
-
-	try
+	if (!SrcMapProp || !DestMapProp || !SrcPtr || !DestPtr)
 	{
-		FScriptMapHelper SrcMapHelper(MapProp, SrcPtr);
+		return;
+	}
 
-		// Validate source Map validity
-		if (SrcMapHelper.Num() >= 0)
+	FScriptMapHelper SrcMapHelper(SrcMapProp, SrcPtr);
+	FScriptMapHelper DestMapHelper(DestMapProp, DestPtr);
+	DestMapHelper.EmptyValues();
+
+	if (SrcMapHelper.Num() > 0)
+	{
+		for (int32 SparseIndex = 0; SparseIndex < SrcMapHelper.GetMaxIndex(); ++SparseIndex)
 		{
-			FScriptMapHelper DestMapHelper(MapProp, DestPtr);
-
-			// Copy Map elements one by one
-			for (int32 SparseIndex = 0; SparseIndex < SrcMapHelper.GetMaxIndex(); ++SparseIndex)
+			if (SrcMapHelper.IsValidIndex(SparseIndex))
 			{
-				if (SrcMapHelper.IsValidIndex(SparseIndex))
-				{
-					int32 NewIndex = DestMapHelper.AddUninitializedValue();
+				const int32 NewIndex = DestMapHelper.AddUninitializedValue();
 
-					// Copy Key
-					uint8* SrcKey = SrcMapHelper.GetKeyPtr(SparseIndex);
-					uint8* DestKey = DestMapHelper.GetKeyPtr(NewIndex);
-					MapProp->KeyProp->InitializeValue(DestKey);
-					MapProp->KeyProp->CopyCompleteValue(DestKey, SrcKey);
+				uint8* SrcKey = SrcMapHelper.GetKeyPtr(SparseIndex);
+				uint8* DestKey = DestMapHelper.GetKeyPtr(NewIndex);
+				DestMapProp->KeyProp->InitializeValue(DestKey);
+				DestMapProp->KeyProp->CopyCompleteValue(DestKey, SrcKey);
 
-					// Copy Value
-					uint8* SrcValue = SrcMapHelper.GetValuePtr(SparseIndex);
-					uint8* DestValue = DestMapHelper.GetValuePtr(NewIndex);
-					MapProp->ValueProp->InitializeValue(DestValue);
-					MapProp->ValueProp->CopyCompleteValue(DestValue, SrcValue);
-				}
+				uint8* SrcValue = SrcMapHelper.GetValuePtr(SparseIndex);
+				uint8* DestValue = DestMapHelper.GetValuePtr(NewIndex);
+				DestMapProp->ValueProp->InitializeValue(DestValue);
+				DestMapProp->ValueProp->CopyCompleteValue(DestValue, SrcValue);
 			}
-
-			DestMapHelper.Rehash();
 		}
-	}
-	catch (...)
-	{
-		GES_LOG_ERROR(TEXT("Map property copy failed, using fallback method"));
 
-		// Clean up and reinitialize
-		MapProp->DestroyValue(DestPtr);
-		MapProp->InitializeValue(DestPtr);
+		DestMapHelper.Rehash();
 	}
 }
 
-void FGameEventManager::CopySetProperty(const FSetProperty* SetProp, const void* SrcPtr, void* DestPtr)
+void FGameEventManager::CopySetProperty(const FSetProperty* SrcSetProp, const FSetProperty* DestSetProp, const void* SrcPtr, void* DestPtr)
 {
-	// Initialize target Set
-	SetProp->InitializeValue(DestPtr);
+	if (!SrcSetProp || !DestSetProp || !SrcPtr || !DestPtr)
+	{
+		return;
+	}
 
-	FScriptSetHelper SrcSetHelper(SetProp, SrcPtr);
-	FScriptSetHelper DestSetHelper(SetProp, DestPtr);
+	FScriptSetHelper SrcSetHelper(SrcSetProp, SrcPtr);
+	FScriptSetHelper DestSetHelper(DestSetProp, DestPtr);
+	DestSetHelper.EmptyElements();
 
-	int32 SrcNum = SrcSetHelper.Num();
-
-	if (SrcNum > 0)
+	if (SrcSetHelper.Num() > 0)
 	{
 		for (int32 SparseIndex = 0; SparseIndex < SrcSetHelper.GetMaxIndex(); ++SparseIndex)
 		{
@@ -847,13 +940,11 @@ void FGameEventManager::CopySetProperty(const FSetProperty* SetProp, const void*
 			{
 				uint8* SrcElement = SrcSetHelper.GetElementPtr(SparseIndex);
 
-				// Add elements to target Set
-				int32 NewIndex = DestSetHelper.AddUninitializedValue();
+				const int32 NewIndex = DestSetHelper.AddUninitializedValue();
 				uint8* DestElement = DestSetHelper.GetElementPtr(NewIndex);
 
-				// Initialize and copy elements
-				SetProp->ElementProp->InitializeValue(DestElement);
-				SetProp->ElementProp->CopyCompleteValue(DestElement, SrcElement);
+				DestSetProp->ElementProp->InitializeValue(DestElement);
+				DestSetProp->ElementProp->CopyCompleteValue(DestElement, SrcElement);
 			}
 		}
 
@@ -861,13 +952,27 @@ void FGameEventManager::CopySetProperty(const FSetProperty* SetProp, const void*
 	}
 }
 
-void FGameEventManager::CopyArrayProperty(const FArrayProperty* ArrayProp, const void* SrcPtr, void* DestPtr)
+void FGameEventManager::CopyArrayProperty(const FArrayProperty* SrcArrayProp, const FArrayProperty* DestArrayProp, const void* SrcPtr, void* DestPtr)
 {
-	// Initialize target Array
-	ArrayProp->InitializeValue(DestPtr);
+	if (!SrcArrayProp || !DestArrayProp || !SrcPtr || !DestPtr)
+	{
+		return;
+	}
 
-	// Safely copy Array content
-	ArrayProp->CopyCompleteValue(DestPtr, SrcPtr);
+	if (SrcArrayProp->Inner->SameType(DestArrayProp->Inner))
+	{
+		DestArrayProp->CopyCompleteValue(DestPtr, SrcPtr);
+		return;
+	}
+
+	FScriptArrayHelper SrcHelper(SrcArrayProp, SrcPtr);
+	FScriptArrayHelper DestHelper(DestArrayProp, DestPtr);
+	const int32 Num = SrcHelper.Num();
+	DestHelper.Resize(Num);
+	for (int32 i = 0; i < Num; ++i)
+	{
+		DestArrayProp->Inner->CopyCompleteValue(DestHelper.GetRawPtr(i), SrcHelper.GetRawPtr(i));
+	}
 }
 
 void FGameEventManager::HandleCompatiblePropertyTypes(FProperty* DestProperty, const FPropertyContext& PropertyContext, uint8* ParamsBuffer)
@@ -876,13 +981,17 @@ void FGameEventManager::HandleCompatiblePropertyTypes(FProperty* DestProperty, c
 	{
 		CopyStructProperty(DestProperty, StructProp, PropertyContext.PropertyPtr, ParamsBuffer);
 	}
-	else if (FObjectProperty* ObjProp = CastField<FObjectProperty>(PropertyContext.Property.Get()))
+	else if (const FObjectProperty* ObjProp = CastField<FObjectProperty>(PropertyContext.Property.Get()))
 	{
 		CopyObjectProperty(DestProperty, ObjProp, PropertyContext.PropertyPtr, ParamsBuffer);
 	}
-	else if (FByteProperty* ByteProp = CastField<FByteProperty>(PropertyContext.Property.Get()))
+	else if (const FByteProperty* ByteProp = CastField<FByteProperty>(PropertyContext.Property.Get()))
 	{
-		CopyEnumProperty(DestProperty, ByteProp, PropertyContext.PropertyPtr, ParamsBuffer);
+		CopyByteToEnumProperty(DestProperty, ByteProp, PropertyContext.PropertyPtr, ParamsBuffer);
+	}
+	else if (const FEnumProperty* EnumProp = CastField<FEnumProperty>(PropertyContext.Property.Get()))
+	{
+		CopyEnumToByteProperty(DestProperty, EnumProp, PropertyContext.PropertyPtr, ParamsBuffer);
 	}
 }
 
@@ -892,7 +1001,7 @@ void FGameEventManager::CopyStructProperty(FProperty* DestProperty, const FStruc
 	{
 		if (DestStructProp->Struct == StructProp->Struct)
 		{
-			StructProp->CopyCompleteValue(ParamsBuffer + DestStructProp->GetOffset_ForUFunction(), SrcPtr);
+			DestStructProp->CopyCompleteValue(ParamsBuffer + DestStructProp->GetOffset_ForUFunction(), SrcPtr);
 		}
 	}
 }
@@ -909,7 +1018,7 @@ void FGameEventManager::CopyObjectProperty(FProperty* DestProperty, const FObjec
 	}
 }
 
-void FGameEventManager::CopyEnumProperty(FProperty* DestProperty, const FByteProperty* ByteProp, const void* SrcPtr, uint8* ParamsBuffer)
+void FGameEventManager::CopyByteToEnumProperty(FProperty* DestProperty, const FByteProperty* ByteProp, const void* SrcPtr, uint8* ParamsBuffer)
 {
 	if (const FEnumProperty* DestEnumProp = CastField<FEnumProperty>(DestProperty))
 	{
@@ -917,18 +1026,30 @@ void FGameEventManager::CopyEnumProperty(FProperty* DestProperty, const FBytePro
 		const uint64 SourceValue = ByteProp->GetPropertyValue(SrcPtr);
 		if (const FNumericProperty* UnderlyingProp = DestEnumProp->GetUnderlyingProperty())
 		{
-			UnderlyingProp->SetIntPropertyValue(DestPtr,SourceValue);
+			UnderlyingProp->SetIntPropertyValue(DestPtr, SourceValue);
 		}
 	}
 }
-#pragma endregion  "Send"
+
+void FGameEventManager::CopyEnumToByteProperty(FProperty* DestProperty, const FEnumProperty* EnumProp, const void* SrcPtr, uint8* ParamsBuffer)
+{
+	if (const FByteProperty* DestByteProp = CastField<FByteProperty>(DestProperty))
+	{
+		void* DestPtr = ParamsBuffer + DestByteProp->GetOffset_ForUFunction();
+		if (const FNumericProperty* UnderlyingProp = EnumProp->GetUnderlyingProperty())
+		{
+			const uint64 SourceValue = UnderlyingProp->GetUnsignedIntPropertyValue(SrcPtr);
+			DestByteProp->SetPropertyValue(DestPtr, static_cast<uint8>(SourceValue));
+		}
+	}
+}
+#pragma endregion "Send"
 
 #pragma region "Other Event"
 
 bool FGameEventManager::HasEvent(const FEventId& EventId)
 {
 	FScopeLock Lock(&CriticalSection);
-
 	return EventMap.Contains(EventId);
 }
 
@@ -947,22 +1068,25 @@ void FGameEventManager::UnpinEvent(const FEventId& EventId)
 {
 	FScopeLock Lock(&CriticalSection);
 
-	if (EventMap.Contains(EventId))
+	if (FEventContext* TargetEvent = EventMap.Find(EventId))
 	{
-		FEventContext& TargetEvent = EventMap[EventId];
-
-		if (TargetEvent.bPinned)
+		if (TargetEvent->bPinned)
 		{
-			TargetEvent.bPinned = false;
+			TargetEvent->bPinned = false;
+			TargetEvent->PinnedPayload.Reset();
 
-			// Clean up all parameter contexts
-			for (FPropertyContext& Context : TargetEvent.PropertyContexts)
+			for (FPropertyContext& Context : TargetEvent->PropertyContexts)
 			{
 				Context.Clean();
 			}
-			TargetEvent.PropertyContexts.Empty();
+			TargetEvent->PropertyContexts.Empty();
 
 			GES_LOG_DISPLAY(TEXT("Event[%s] - Unpinned"), *EventId.GetName());
+
+			if (TargetEvent->Listeners.Num() == 0)
+			{
+				EventMap.Remove(EventId);
+			}
 		}
 		else
 		{
@@ -982,41 +1106,41 @@ int32 FGameEventManager::RemoveListenersForReceiverInternal(const UObject* Recei
 		return 0;
 	}
 
+	const FObjectKey ReceiverKey(Receiver);
 	int32 TotalRemovedCount = 0;
 	int32 InvalidRemovedCount = 0;
-	TSet<FEventId> EventsToCheck; // Record events that need to be checked
+	TSet<FEventId> EventsToCheck;
 
-	// If specific events to process are specified, only process those events
 	if (EventsToProcess && EventsToProcess->Num() > 0)
 	{
 		for (const FEventId& EventId : *EventsToProcess)
 		{
-			if (EventMap.Contains(EventId))
+			if (FEventContext* TargetEvent = EventMap.Find(EventId))
 			{
-				FEventContext& TargetEvent = EventMap[EventId];
-
-				// Iterate backwards to safely remove elements
-				for (int32 i = TargetEvent.Listeners.Num() - 1; i >= 0; --i)
+				for (int32 i = TargetEvent->Listeners.Num() - 1; i >= 0; --i)
 				{
-					const FListenerContext& CurrentListener = TargetEvent.Listeners[i];
+					const FListenerContext& CurrentListener = TargetEvent->Listeners[i];
 
 					if (!CurrentListener.Receiver.IsValid())
 					{
-						TargetEvent.Listeners.RemoveAt(i);
+						if (CurrentListener.LambdaFunction != nullptr && !CurrentListener.FunctionName.IsEmpty())
+						{
+							LambdaListenerMap.Remove(CurrentListener.FunctionName);
+						}
+						TargetEvent->Listeners.RemoveAt(i);
 						InvalidRemovedCount++;
+						EventsToCheck.Add(EventId);
 						continue;
 					}
 
-					// Remove all listeners matching the receiver
 					if (CurrentListener.Receiver.Get() == Receiver)
 					{
-						// If it's a Lambda listener, remove from Lambda mapping table
 						if (CurrentListener.IsBoundToLambda() && !CurrentListener.FunctionName.IsEmpty())
 						{
 							LambdaListenerMap.Remove(CurrentListener.FunctionName);
 						}
 
-						TargetEvent.Listeners.RemoveAt(i);
+						TargetEvent->Listeners.RemoveAt(i);
 						TotalRemovedCount++;
 						EventsToCheck.Add(EventId);
 					}
@@ -1026,33 +1150,30 @@ int32 FGameEventManager::RemoveListenersForReceiverInternal(const UObject* Recei
 	}
 	else
 	{
-		// Process all events - search through ReceiverMap
-		if (!ReceiverMap.Contains(Receiver))
+		const TArray<FListener>* FoundContexts = ReceiverMap.Find(ReceiverKey);
+		if (!FoundContexts)
 		{
 			return 0;
 		}
 
-		const TArray<FListener> Contexts = ReceiverMap[Receiver];
+		const TArray<FListener> Contexts = *FoundContexts;
 
 		for (const FListener& Context : Contexts)
 		{
-			if (EventMap.Contains(Context.EventId))
+			if (FEventContext* TargetEvent = EventMap.Find(Context.EventId))
 			{
-				FEventContext& TargetEvent = EventMap[Context.EventId];
-
-				for (int32 i = TargetEvent.Listeners.Num() - 1; i >= 0; --i)
+				for (int32 i = TargetEvent->Listeners.Num() - 1; i >= 0; --i)
 				{
-					FListenerContext& CurrentListener = TargetEvent.Listeners[i];
+					const FListenerContext& CurrentListener = TargetEvent->Listeners[i];
 
-					if (CurrentListener.Receiver.Get() == Receiver && CurrentListener.FunctionName == Context.Listener.FunctionName)
+					if (CurrentListener.Receiver.Get() == Receiver && CurrentListener == Context.Listener)
 					{
-						// If it's a Lambda listener, remove from Lambda mapping table
 						if (CurrentListener.IsBoundToLambda() && !CurrentListener.FunctionName.IsEmpty())
 						{
 							LambdaListenerMap.Remove(CurrentListener.FunctionName);
 						}
 
-						TargetEvent.Listeners.RemoveAt(i);
+						TargetEvent->Listeners.RemoveAt(i);
 						TotalRemovedCount++;
 						EventsToCheck.Add(Context.EventId);
 						break;
@@ -1062,11 +1183,9 @@ int32 FGameEventManager::RemoveListenersForReceiverInternal(const UObject* Recei
 		}
 	}
 
-	// Update ReceiverMap
 	if (EventsToProcess && EventsToProcess->Num() > 0)
 	{
-		// Only remove mappings for specified events
-		if (TArray<FListener>* Contexts = ReceiverMap.Find(Receiver))
+		if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverKey))
 		{
 			for (int32 j = Contexts->Num() - 1; j >= 0; --j)
 			{
@@ -1079,24 +1198,21 @@ int32 FGameEventManager::RemoveListenersForReceiverInternal(const UObject* Recei
 
 			if (Contexts->Num() == 0)
 			{
-				ReceiverMap.Remove(Receiver);
+				ReceiverMap.Remove(ReceiverKey);
 				GES_LOG_DISPLAY(TEXT("All listeners for receiver [%s] removed, cleaning from mapping table"), *Receiver->GetName());
 			}
 		}
 	}
 	else
 	{
-		// Remove all mappings
-		ReceiverMap.Remove(Receiver);
+		ReceiverMap.Remove(ReceiverKey);
 	}
 
-	// Check and delete events with no listeners
 	for (const FEventId& EventId : EventsToCheck)
 	{
-		if (EventMap.Contains(EventId))
+		if (FEventContext* TargetEvent = EventMap.Find(EventId))
 		{
-			FEventContext& TargetEvent = EventMap[EventId];
-			if (TargetEvent.Listeners.Num() == 0 && !TargetEvent.bPinned)
+			if (TargetEvent->Listeners.Num() == 0 && !TargetEvent->bPinned)
 			{
 				EventMap.Remove(EventId);
 				GES_LOG_DISPLAY(TEXT("Event[%s] - No listeners remaining after receiver cleanup, event deleted"), *EventId.GetName());
@@ -1121,7 +1237,7 @@ void FGameEventManager::RemoveAllListenersForReceiver(const UObject* Receiver)
 
 	FScopeLock Lock(&CriticalSection);
 
-	int32 RemovedCount = RemoveListenersForReceiverInternal(Receiver, nullptr);
+	const int32 RemovedCount = RemoveListenersForReceiverInternal(Receiver, nullptr);
 
 	if (RemovedCount > 0)
 	{
@@ -1129,10 +1245,8 @@ void FGameEventManager::RemoveAllListenersForReceiver(const UObject* Receiver)
 	}
 }
 
-void FGameEventManager::CreateEvent(const FEventId& EventId, const bool bPinned)
+void FGameEventManager::CreateEventLocked(const FEventId& EventId, const bool bPinned)
 {
-	FScopeLock Lock(&CriticalSection);
-
 	if (EventMap.Contains(EventId))
 	{
 		return;
@@ -1142,15 +1256,13 @@ void FGameEventManager::CreateEvent(const FEventId& EventId, const bool bPinned)
 	NewEvent.EventId = EventId;
 	NewEvent.bPinned = bPinned;
 
-	EventMap.Add(EventId, NewEvent);
+	EventMap.Add(EventId, MoveTemp(NewEvent));
 
-	GES_LOG_DISPLAY(TEXT("Event[%s] - CreateEvent : %s"), *EventId.GetName(), NewEvent.bPinned ? TEXT("Pinned") : TEXT("Unpinned"));
+	GES_LOG_DISPLAY(TEXT("Event[%s] - CreateEvent : %s"), *EventId.GetName(), bPinned ? TEXT("Pinned") : TEXT("Unpinned"));
 }
 
-void FGameEventManager::DeleteEvent(const FEventId& EventId)
+void FGameEventManager::DeleteEventLocked(const FEventId& EventId)
 {
-	FScopeLock Lock(&CriticalSection);
-
 	if (EventMap.Contains(EventId))
 	{
 		EventMap.Remove(EventId);

@@ -2,6 +2,7 @@
 #include "KismetCompiler.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CustomEvent.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeTypes.h"
 #include "K2Node_Variable.h"
 #include "GameEventNodeLog.h"
@@ -13,6 +14,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "K2Node_CallArrayFunction.h"
 #include "Kismet/KismetArrayLibrary.h"
+#include "ToolMenu.h"
 
 #define LOCTEXT_NAMESPACE "UK2Node_AddListener"
 
@@ -29,6 +31,24 @@ const FName FK2Node_AddListenerPinName::EventBindTypePinName(TEXT("EventBindType
 const FName FK2Node_AddListenerPinName::DelegatePinName(TEXT("Delegate"));
 const FName FK2Node_AddListenerPinName::DataTypePinName(TEXT("DataType"));
 
+namespace
+{
+	bool IsDataTypePinName(const FName PinName)
+	{
+		if (PinName == FK2Node_AddListenerPinName::DataTypePinName)
+		{
+			return true;
+		}
+		const FString PinNameStr = PinName.ToString();
+		const FString PrefixStr = FK2Node_AddListenerPinName::DataTypePinName.ToString();
+		if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
+		{
+			return PinNameStr.Mid(PrefixStr.Len()).IsNumeric();
+		}
+		return false;
+	}
+}
+
 #pragma region Overrides
 
 void UK2Node_AddListener::AllocateDefaultPins()
@@ -37,16 +57,26 @@ void UK2Node_AddListener::AllocateDefaultPins()
 
 	Super::AllocateDefaultPins();
 
-	// Create execution pins
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
 	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Then);
 
-	// Create Self pin
 	UEdGraphPin* SelfPin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UObject::StaticClass(), UEdGraphSchema_K2::PN_Self);
 	SelfPin->PinFriendlyName = NSLOCTEXT("GameEventNode", "Target", "Target");
 	SelfPin->PinToolTip = NSLOCTEXT("GameEventNode", "Target_Tooltip", "Target object for listening").ToString();
 
-	// Set AddListener specific tooltips
+	UEdGraphPin* EventBindTypePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Byte, StaticEnum<EEventBindType>(), FK2Node_AddListenerPinName::EventBindTypePinName);
+	EventBindTypePin->DefaultValue = StaticEnum<EEventBindType>()->GetNameStringByValue(static_cast<int64>(EEventBindType::FunctionName));
+	EventBindTypePin->PinToolTip = NSLOCTEXT("GameEventNode", "BindType_Tooltip", "Binding type: Function name or Delegate").ToString();
+
+	UEdGraphPin* FunctionNamePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_String, FK2Node_AddListenerPinName::FunctionNamePinName);
+	FunctionNamePin->PinToolTip = NSLOCTEXT("GameEventNode", "FunctionName_Tooltip", "Target object's function name").ToString();
+
+	UEdGraphPin* DelegatePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Delegate, FK2Node_AddListenerPinName::DelegatePinName);
+	DelegatePin->PinToolTip = NSLOCTEXT("GameEventNode", "Delegate_Tooltip", "Delegate to bind").ToString();
+
+	// Create standard event identifier pins before EventBindTypePin (Difference = 3)
+	CreateEventIdentifierPins(3);
+
 	if (UEdGraphPin* EventIdTypePin = GetEventIdTypePin())
 	{
 		EventIdTypePin->DefaultValue = StaticEnum<EEventIdType>()->GetNameStringByValue(static_cast<int64>(EEventIdType::TagBased));
@@ -62,22 +92,6 @@ void UK2Node_AddListener::AllocateDefaultPins()
 	{
 		EventStringPin->PinToolTip = NSLOCTEXT("GameEventNode", "EventString_Tooltip", "Event name to register").ToString();
 	}
-
-	// Create binding type selection pin
-	UEdGraphPin* EventBindTypePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Byte, StaticEnum<EEventBindType>(), FK2Node_AddListenerPinName::EventBindTypePinName);
-	EventBindTypePin->DefaultValue = StaticEnum<EEventBindType>()->GetNameStringByValue(static_cast<int64>(EEventBindType::FunctionName));
-	EventBindTypePin->PinToolTip = NSLOCTEXT("GameEventNode", "BindType_Tooltip", "Binding type: Function name or Delegate").ToString();
-
-	// Create function name pin
-	UEdGraphPin* FunctionNamePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_String, FK2Node_AddListenerPinName::FunctionNamePinName);
-	FunctionNamePin->PinToolTip = NSLOCTEXT("GameEventNode", "FunctionName_Tooltip", "Target object's function name").ToString();
-
-	// Create delegate pin
-	UEdGraphPin* DelegatePin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Delegate, FK2Node_AddListenerPinName::DelegatePinName);
-	DelegatePin->PinToolTip = NSLOCTEXT("GameEventNode", "Delegate_Tooltip", "Delegate to bind").ToString();
-
-	// Create standard event identifier pins, Need to be done before EventBindTypePin, therefore Difference = 3
-	CreateEventIdentifierPins(3);
 }
 
 FText UK2Node_AddListener::GetTooltipText() const
@@ -100,20 +114,11 @@ void UK2Node_AddListener::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*
 {
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
-	//Super::ReallocatePinsDuringReconstruction(OldPins);
 	AllocateDefaultPins();
 
 	for (UEdGraphPin* OldPin : OldPins)
 	{
-		bool bIsDataTypePin = false;
-
-		const FString PinNameStr = OldPin->PinName.ToString();
-		const FString PrefixStr = FK2Node_AddListenerPinName::DataTypePinName.ToString();
-		if (PinNameStr == PrefixStr || PinNameStr.StartsWith(PrefixStr))
-		{
-			bIsDataTypePin = true;
-		}
-		if (bIsDataTypePin)
+		if (OldPin && IsDataTypePinName(OldPin->PinName))
 		{
 			UEdGraphPin* NewPin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Boolean, OldPin->PinName);
 			NewPin->PinType = OldPin->PinType;
@@ -148,11 +153,10 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 
 	UEdGraphPin* ExecPin = GetExecPin();
 	UEdGraphPin* ThenPin = GetThenPin();
-
 	UEdGraphPin* SelfPin = GetSelfPin();
 	UEdGraphPin* FunctionNamePin = GetFunctionNamePin();
 
-	if (!FunctionNamePin)
+	if (!ExecPin || !ThenPin || !SelfPin || !FunctionNamePin)
 	{
 		CompilerContext.MessageLog.Error(*NSLOCTEXT("GameEventNode", "InvalidPins", "Invalid pins in @@").ToString(), this);
 		return;
@@ -165,7 +169,7 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 
 	if (bIsDelegate)
 	{
-		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, AddListener_ByDelegate);
+		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, AddListener_ByDelegate);
 	}
 	else
 	{
@@ -180,12 +184,12 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 			return;
 		}
 
-		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, AddListener_ByFuncName);
+		CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, AddListener_ByFuncName);
 	}
 
 	if (!CallFuncName.IsNone())
 	{
-		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventNodeUtils::StaticClass());
+		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventBlueprintLibrary::StaticClass());
 		CallFuncNode->AllocateDefaultPins();
 
 		UEdGraphPin* WorldContextObjectParam = CallFuncNode->FindPinChecked(WorldContextObjectParamName);
@@ -204,7 +208,6 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 		ConnectEventNameWithTagConversion(CompilerContext, SourceGraph, EventNameParam);
 
 		CompilerContext.MovePinLinksToIntermediate(*SelfPin, *WorldContextObjectParam);
-
 		CompilerContext.MovePinLinksToIntermediate(*ExecPin, *CallFuncNode->GetExecPin());
 		CompilerContext.MovePinLinksToIntermediate(*ThenPin, *CallFuncNode->GetThenPin());
 	}
@@ -222,47 +225,34 @@ void UK2Node_AddListener::PinConnectionListChanged(UEdGraphPin* Pin)
 	{
 		return;
 	}
-	// If delegate pin connection changed
-	const UEdGraphPin* DelegatePin = GetDelegatePin();
-	if (Pin != DelegatePin)
-	{
-		return;
-	}
 
-	UpdateCustomEventSignatureFromDataType();
+	if (Pin == GetDelegatePin())
+	{
+		UpdateCustomEventSignatureFromDataType();
+	}
+	else if (Pin == GetSelfPin())
+	{
+		UpdateEventSignature();
+	}
 }
 
 void UK2Node_AddListener::PinDefaultValueChanged(UEdGraphPin* Pin)
 {
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
-	// Base class handles event identifier related logic
 	Super::PinDefaultValueChanged(Pin);
 
-	bool bIsDataTypePin = false;
-	if (Pin)
+	if (!Pin)
 	{
-		if (Pin->PinName == FK2Node_AddListenerPinName::DataTypePinName)
-		{
-			bIsDataTypePin = true;
-		}
-		else
-		{
-			const FString PinNameStr = Pin->PinName.ToString();
-			const FString PrefixStr = FK2Node_AddListenerPinName::DataTypePinName.ToString();
-			if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
-			{
-				const FString NumberPart = PinNameStr.Mid(PrefixStr.Len());
-				if (NumberPart.IsNumeric())
-				{
-					bIsDataTypePin = true;
-				}
-			}
-		}
+		return;
 	}
 
-	if (Pin->PinName == FGameEventBasePinNames::EventTagPinName ||
+	const bool bIsDataTypePin = IsDataTypePinName(Pin->PinName);
+
+	if (Pin->PinName == FGameEventBasePinNames::EventIdTypePinName ||
+	    Pin->PinName == FGameEventBasePinNames::EventTagPinName ||
 	    Pin->PinName == FGameEventBasePinNames::EventStringPinName ||
+	    Pin->PinName == FK2Node_AddListenerPinName::EventBindTypePinName ||
 	    Pin->PinName == FK2Node_AddListenerPinName::FunctionNamePinName ||
 	    bIsDataTypePin)
 	{
@@ -276,37 +266,19 @@ void UK2Node_AddListener::PinTypeChanged(UEdGraphPin* Pin)
 
 	Super::PinTypeChanged(Pin);
 
-	bool bIsDataTypePin = false;
-	if (Pin)
+	if (!Pin)
 	{
-		if (Pin->PinName == FK2Node_AddListenerPinName::DataTypePinName)
-		{
-			bIsDataTypePin = true;
-		}
-		else
-		{
-			const FString PinNameStr = Pin->PinName.ToString();
-			const FString PrefixStr = FK2Node_AddListenerPinName::DataTypePinName.ToString();
-			if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
-			{
-				const FString NumberPart = PinNameStr.Mid(PrefixStr.Len());
-				if (NumberPart.IsNumeric())
-				{
-					bIsDataTypePin = true;
-				}
-			}
-		}
+		return;
 	}
 
-	// When DataType pin type changes, dynamically update Delegate pin's delegate signature
-	if (Pin && bIsDataTypePin)
+	if (IsDataTypePinName(Pin->PinName))
 	{
 		UpdateEventSignature();
 	}
 
-	if (Pin)
+	if (UEdGraph* Graph = GetGraph())
 	{
-		GetGraph()->NotifyNodeChanged(this);
+		Graph->NotifyNodeChanged(this);
 	}
 }
 
@@ -326,22 +298,9 @@ void UK2Node_AddListener::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeC
 
 	if (Context->Pin)
 	{
-		if (Context->Pin->PinName == FK2Node_AddListenerPinName::DelegatePinName || Context->Pin->PinName == FK2Node_AddListenerPinName::DataTypePinName)
+		if (Context->Pin->PinName == FK2Node_AddListenerPinName::DelegatePinName || IsDataTypePinName(Context->Pin->PinName))
 		{
 			bIsShowMenu = true;
-		}
-		else
-		{
-			const FString PinNameStr = Context->Pin->PinName.ToString();
-			const FString PrefixStr = FK2Node_AddListenerPinName::DataTypePinName.ToString();
-			if (PinNameStr.StartsWith(PrefixStr) && PinNameStr.Len() > PrefixStr.Len())
-			{
-				const FString NumberPart = PinNameStr.Mid(PrefixStr.Len());
-				if (NumberPart.IsNumeric())
-				{
-					bIsShowMenu = true;
-				}
-			}
 		}
 	}
 
@@ -350,31 +309,114 @@ void UK2Node_AddListener::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeC
 		if (GetDataTypePinCount() < GlobalConfig.MaxParameterNum)
 		{
 			Section.AddMenuEntry(
-			                     TEXT("AddDataTypePin"),
-			                     NSLOCTEXT("GameEventNode", "AddDataTypePin", "Add Data Type Pin"),
-			                     NSLOCTEXT("GameEventNode", "AddDataTypePinTooltip", "Adds a Data Type pin to specify the delegate parameter type"),
-			                     FSlateIcon(),
-			                     FExecuteAction::CreateUObject(const_cast<UK2Node_AddListener*>(this), &UK2Node_AddListener::AddDataTypePinAtIndex, -1)
-			                    );
+				TEXT("AddDataTypePin"),
+				NSLOCTEXT("GameEventNode", "AddDataTypePin", "Add Data Type Pin"),
+				NSLOCTEXT("GameEventNode", "AddDataTypePinTooltip", "Adds a Data Type pin to specify the delegate parameter type"),
+				FSlateIcon(),
+				FExecuteAction::CreateUObject(const_cast<UK2Node_AddListener*>(this), &UK2Node_AddListener::AddDataTypePinAtIndex, -1)
+			);
 		}
 		if (GetDataTypePinCount() >= 1)
 		{
 			Section.AddMenuEntry(
-			                     TEXT("RemoveDataTypePin"),
-			                     NSLOCTEXT("GameEventNode", "RemoveDataTypePin", "Remove Last Data Type Pin"),
-			                     NSLOCTEXT("GameEventNode", "RemoveDataTypePinTooltip", "Removes the last Data Type pin"),
-			                     FSlateIcon(),
-			                     FExecuteAction::CreateUObject(const_cast<UK2Node_AddListener*>(this), &UK2Node_AddListener::RemoveDataTypePinAtIndex, -1)
-			                    );
+				TEXT("RemoveDataTypePin"),
+				NSLOCTEXT("GameEventNode", "RemoveDataTypePin", "Remove Last Data Type Pin"),
+				NSLOCTEXT("GameEventNode", "RemoveDataTypePinTooltip", "Removes the last Data Type pin"),
+				FSlateIcon(),
+				FExecuteAction::CreateUObject(const_cast<UK2Node_AddListener*>(this), &UK2Node_AddListener::RemoveDataTypePinAtIndex, -1)
+			);
 		}
 	}
 }
 
 #pragma endregion Overrides
 
+UClass* UK2Node_AddListener::ResolveTargetClassForFunction() const
+{
+	UClass* TargetClass = nullptr;
+	UEdGraphPin* SelfPin = GetSelfPin();
+
+	if (SelfPin && SelfPin->LinkedTo.Num() > 0)
+	{
+		UEdGraphPin* ConnectedPin = SelfPin->LinkedTo[0];
+		if (ConnectedPin && ConnectedPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object)
+		{
+			TargetClass = Cast<UClass>(ConnectedPin->PinType.PinSubCategoryObject.Get());
+		}
+
+		const UEdGraphPin* UsePin = FBlueprintEditorUtils::FindFirstCompilerRelevantLinkedPin(ConnectedPin);
+		if (!TargetClass && UsePin)
+		{
+			if (const UK2Node_Variable* VarNode = Cast<UK2Node_Variable>(UsePin->GetOwningNode()))
+			{
+				if (FProperty* Property = VarNode->GetPropertyForVariable())
+				{
+					if (const FObjectProperty* ObjProp = CastField<FObjectProperty>(Property))
+					{
+						TargetClass = ObjProp->PropertyClass;
+					}
+				}
+			}
+		}
+	}
+	else if (SelfPin && SelfPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object)
+	{
+		if (const UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(this))
+		{
+			TargetClass = Blueprint->SkeletonGeneratedClass ? Blueprint->SkeletonGeneratedClass.Get() : Blueprint->GeneratedClass.Get();
+		}
+	}
+
+	return TargetClass;
+}
+
+bool UK2Node_AddListener::ExtractEventSignature(FString& OutEventName, FEventTypeInfo& OutTypeInfo) const
+{
+	OutEventName = GetCurrentEventName();
+	OutTypeInfo = FEventTypeInfo();
+
+	if (OutEventName.IsEmpty())
+	{
+		return false;
+	}
+
+	if (UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
+	{
+		const TArray<UEdGraphPin*> DataTypePins = GetAllDataTypePins();
+		for (const UEdGraphPin* DataTypePin : DataTypePins)
+		{
+			if (DataTypePin)
+			{
+				OutTypeInfo.Parameters.Add(FEventParameterInfo(DataTypePin->PinType));
+			}
+		}
+		return true;
+	}
+
+	const UEdGraphPin* FunctionNamePin = GetFunctionNamePin();
+	if (!FunctionNamePin)
+	{
+		return false;
+	}
+
+	const FString FunctionName = FunctionNamePin->GetDefaultAsString();
+	if (FunctionName.IsEmpty())
+	{
+		return false;
+	}
+
+	const UClass* TargetClass = ResolveTargetClassForFunction();
+	if (!TargetClass)
+	{
+		return false;
+	}
+
+	return FGameEventTypeManager::AnalyzeFunctionSignature(TargetClass, FunctionName, OutTypeInfo);
+}
+
 bool UK2Node_AddListener::CheckUpdatePinCondition(const UEdGraphPin* Pin) const
 {
-	return Super::CheckUpdatePinCondition(Pin) || Pin->PinName == FK2Node_AddListenerPinName::EventBindTypePinName;
+	return Super::CheckUpdatePinCondition(Pin) || (Pin && Pin->PinName == FK2Node_AddListenerPinName::EventBindTypePinName);
 }
 
 void UK2Node_AddListener::UpdatePinVisibility()
@@ -413,25 +455,9 @@ void UK2Node_AddListener::UpdateEventSignature() const
 {
 	if (UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
 	{
-		TArray<UEdGraphPin*> DataTypePins = GetAllDataTypePins();
+		FString EventName;
 		FEventTypeInfo TypeInfo;
-
-		if (DataTypePins.Num() > 0)
-		{
-			TArray<FEventParameterInfo> Parameters;
-			for (const UEdGraphPin* DataTypePin : DataTypePins)
-			{
-				Parameters.Add(FEventParameterInfo(DataTypePin->PinType));
-			}
-
-			if (Parameters.Num() > 0)
-			{
-				TypeInfo = FEventTypeInfo(Parameters);
-			}
-		}
-		
-		const FString EventName = GetCurrentEventName();
-		if (!EventName.IsEmpty())
+		if (ExtractEventSignature(EventName, TypeInfo))
 		{
 			FGameEventTypeManager::Get()->RegisterEventType(EventName, TypeInfo);
 		}
@@ -439,9 +465,8 @@ void UK2Node_AddListener::UpdateEventSignature() const
 		{
 			UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		}
-		
-		UpdateCustomEventSignatureFromDataType();
 
+		UpdateCustomEventSignatureFromDataType();
 		return;
 	}
 
@@ -469,35 +494,11 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 	const FString FunctionName = FunctionNamePin->GetDefaultAsString();
 	UE_LOG_GAS_EDITOR(TEXT("Analyzing function '%s' for event '%s'"), *FunctionName, *EventName);
 
-	UClass* TargetClass = nullptr;
-	UEdGraphPin* SelfPin = GetSelfPin();
-
-	if (SelfPin && SelfPin->LinkedTo.Num() > 0)
+	UClass* TargetClass = ResolveTargetClassForFunction();
+	if (!TargetClass)
 	{
-		UEdGraphPin* ConnectedPin = SelfPin->LinkedTo[0];
-		if (ConnectedPin && ConnectedPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object)
-		{
-			TargetClass = Cast<UClass>(ConnectedPin->PinType.PinSubCategoryObject.Get());
-		}
-
-		const UEdGraphPin* UsePin = FBlueprintEditorUtils::FindFirstCompilerRelevantLinkedPin(ConnectedPin);
-		if (!TargetClass && UsePin)
-		{
-			if (const UK2Node_Variable* VarNode = Cast<UK2Node_Variable>(UsePin->GetOwningNode()))
-			{
-				if (FProperty* Property = VarNode->GetPropertyForVariable())
-				{
-					if (const FObjectProperty* ObjProp = CastField<FObjectProperty>(Property))
-					{
-						TargetClass = ObjProp->PropertyClass;
-					}
-				}
-			}
-		}
-	}
-	else if (SelfPin && SelfPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object)
-	{
-		TargetClass = GetBlueprintClassFromNode();
+		UE_LOG_GAS_WARNING(TEXT("Event[%s] - Unable to resolve target class for function '%s'"), *EventName, *FunctionName);
+		return false;
 	}
 
 	UE_LOG_GAS_EDITOR(TEXT("Final target class: %s, looking for function: %s"), *TargetClass->GetName(), *FunctionName);
@@ -517,11 +518,7 @@ bool UK2Node_AddListener::CheckFunctionParamCount() const
 	FEventTypeInfo TypeInfo;
 	FGameEventTypeManager::Get()->GetEventTypeInfo(EventName, TypeInfo);
 
-	if (TypeInfo.GetParameterCount() > GlobalConfig.MaxParameterNum)
-	{
-		return false;
-	}
-	return true;
+	return TypeInfo.GetParameterCount() <= GlobalConfig.MaxParameterNum;
 }
 
 void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
@@ -535,10 +532,17 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 
 	if (GEditor && UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
 	{
-		GEditor->GetTimerManager()->SetTimerForNextTick([this]
+		TWeakObjectPtr<const UK2Node_AddListener> WeakThis(this);
+		GEditor->GetTimerManager()->SetTimerForNextTick([WeakThis]()
 		{
-			const UEdGraphPin* DelegatePin = GetDelegatePin();
-			if (!IsValid(this) || !DelegatePin)
+			const UK2Node_AddListener* Self = WeakThis.Get();
+			if (!Self || !IsValid(Self))
+			{
+				return;
+			}
+
+			const UEdGraphPin* DelegatePin = Self->GetDelegatePin();
+			if (!DelegatePin)
 			{
 				return;
 			}
@@ -558,12 +562,7 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 				{
 					if (IsValid(CustomEventNode))
 					{
-						if (!CustomEventNode)
-						{
-							return;
-						}
-
-						TArray<UEdGraphPin*> DataTypePins = GetAllDataTypePins();
+						TArray<UEdGraphPin*> DataTypePins = Self->GetAllDataTypePins();
 
 						bool bNeedsUpdate = false;
 						const int32 DataTypePinCount = DataTypePins.Num();
@@ -576,15 +575,12 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 						{
 							for (int32 i = 0; i < CustomEventNode->UserDefinedPins.Num(); ++i)
 							{
-								if (i < DataTypePinCount)
+								const UEdGraphPin* DataTypePin = DataTypePins[i];
+								const TSharedPtr<FUserPinInfo>& ExistingPin = CustomEventNode->UserDefinedPins[i];
+								if (!ExistingPin.IsValid() || !DataTypePin || ExistingPin->PinType != DataTypePin->PinType)
 								{
-									const UEdGraphPin* DataTypePin = DataTypePins[i];
-									const TSharedPtr<FUserPinInfo>& ExistingPin = CustomEventNode->UserDefinedPins[i];
-									if (ExistingPin->PinType != DataTypePin->PinType)
-									{
-										bNeedsUpdate = true;
-										break;
-									}
+									bNeedsUpdate = true;
+									break;
 								}
 							}
 						}
@@ -598,7 +594,6 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 								{
 									const TSharedPtr<FUserPinInfo> NewParamPin = MakeShareable(new FUserPinInfo());
 									NewParamPin->DesiredPinDirection = EGPD_Output;
-
 									NewParamPin->PinName = i == 0 ? TEXT("Value") : *FString::Printf(TEXT("Value%d"), i);
 									NewParamPin->PinType = DataTypePin->PinType;
 									CustomEventNode->UserDefinedPins.Add(NewParamPin);
@@ -642,7 +637,7 @@ void UK2Node_AddListener::HandleDelegateExpansion(const UK2Node_CallFunction* Ca
 	static const FName PropertyName = TEXT("Property");
 
 	UK2Node_CustomEvent* WrapperEventNode = CompilerContext.SpawnIntermediateNode<UK2Node_CustomEvent>(this, SourceGraph);
-	WrapperEventNode->CustomFunctionName = *FString::Printf(TEXT("%s_%s"), *FString("WrapperEvent"), *CompilerContext.GetGuid(WrapperEventNode));
+	WrapperEventNode->CustomFunctionName = *FString::Printf(TEXT("%s_%s"), TEXT("WrapperEvent"), *CompilerContext.GetGuid(WrapperEventNode));
 	WrapperEventNode->EventReference.SetExternalMember(WrapperEventNode->CustomFunctionName, GetBlueprintClassFromNode());
 
 	TSharedPtr<FUserPinInfo> WrapperParamPin = MakeShareable(new FUserPinInfo());
@@ -661,7 +656,10 @@ void UK2Node_AddListener::HandleDelegateExpansion(const UK2Node_CallFunction* Ca
 	CreateDataConversionNodes(CompilerContext, SourceGraph, WrapperEventNode);
 
 	UEdGraphPin* WrapperDelegatePin = WrapperEventNode->FindPin(UK2Node_Event::DelegateOutputName);
-	DelegateParam->MakeLinkTo(WrapperDelegatePin);
+	if (WrapperDelegatePin)
+	{
+		DelegateParam->MakeLinkTo(WrapperDelegatePin);
+	}
 }
 
 void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph, const UK2Node_CustomEvent* WrapperEventNode)
@@ -669,13 +667,24 @@ void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& Comp
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
 	const UEdGraphPin* DelegatePin = GetDelegatePin();
+	if (!DelegatePin || DelegatePin->LinkedTo.Num() == 0)
+	{
+		return;
+	}
+
 	UEdGraphPin* LinkedPin = DelegatePin->LinkedTo[0];
 	if (!LinkedPin)
 	{
 		return;
 	}
+
 	const UFunction* FoundFunction = nullptr;
 	const UEdGraphPin* UsePin = FBlueprintEditorUtils::FindFirstCompilerRelevantLinkedPin(LinkedPin);
+	if (!UsePin)
+	{
+		return;
+	}
+
 	if (const UK2Node_CustomEvent* CreateCustomEvent = Cast<UK2Node_CustomEvent>(UsePin->GetOwningNode()))
 	{
 		FoundFunction = CreateCustomEvent->EventReference.ResolveMember<UFunction>();
@@ -726,7 +735,7 @@ void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& Comp
 					UEdGraphPin* ConvertFunctionInPropPin = ConvertFunctionNode->FindPinChecked(TEXT("InProp"));
 					ArrayItemPin->MakeLinkTo(ConvertFunctionInPropPin);
 
-					FString ParamName = i == 0 ? TEXT("Value") : FString::Printf(TEXT("Value%d"), i);
+					const FString ParamName = i == 0 ? TEXT("Value") : FString::Printf(TEXT("Value%d"), i);
 					if (UEdGraphPin* DelegateFunctionValuePin = DelegateFunctionNode->FindPin(ParamName))
 					{
 						UEdGraphPin* ConvertFunctionOutValuePin = ConvertFunctionNode->FindPinChecked(TEXT("OutValue"));
@@ -739,7 +748,10 @@ void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& Comp
 
 		UEdGraphPin* WrapperEventThenPin = WrapperEventNode->GetThenPin();
 		UEdGraphPin* DelegateFunctionExecPin = DelegateFunctionNode->GetExecPin();
-		WrapperEventThenPin->MakeLinkTo(DelegateFunctionExecPin);
+		if (WrapperEventThenPin && DelegateFunctionExecPin)
+		{
+			WrapperEventThenPin->MakeLinkTo(DelegateFunctionExecPin);
+		}
 	}
 	else
 	{
@@ -759,7 +771,10 @@ void UK2Node_AddListener::AddDataTypePinAtIndex(const int32 Index)
 	DataTypePin->bNotConnectable = true;
 
 	UpdateEventSignature();
-	GetGraph()->NotifyNodeChanged(this);
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
 }
 
 void UK2Node_AddListener::RemoveDataTypePinAtIndex(const int32 Index)
@@ -774,7 +789,10 @@ void UK2Node_AddListener::RemoveDataTypePinAtIndex(const int32 Index)
 	}
 
 	UpdateEventSignature();
-	GetGraph()->NotifyNodeChanged(this);
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
 }
 
 TArray<UEdGraphPin*> UK2Node_AddListener::GetAllDataTypePins() const
@@ -810,8 +828,7 @@ int32 UK2Node_AddListener::GetDataTypePinCount() const
 
 UEdGraphPin* UK2Node_AddListener::GetDataTypePin() const
 {
-	UEdGraphPin* Pin = FindPin(FK2Node_AddListenerPinName::DataTypePinName);
-	return Pin;
+	return FindPin(FK2Node_AddListenerPinName::DataTypePinName);
 }
 
 UEdGraphPin* UK2Node_AddListener::GetSelfPin() const

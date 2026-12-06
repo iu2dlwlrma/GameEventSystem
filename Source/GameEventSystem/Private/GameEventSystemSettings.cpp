@@ -18,7 +18,6 @@ FText UGameEventSystemSettings::GetSectionDescription() const
 	                 "Configure logging settings for the Game Event System plugin");
 }
 
-#if WITH_EDITOR
 bool UGameEventSystemSettings::CanEditChange(const FProperty* InProperty) const
 {
 	return Super::CanEditChange(InProperty);

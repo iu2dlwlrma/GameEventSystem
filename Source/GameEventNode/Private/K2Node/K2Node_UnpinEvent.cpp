@@ -1,4 +1,5 @@
 #include "K2Node/K2Node_UnpinEvent.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeUtils.h"
 #include "KismetCompiler.h"
 #include "EdGraph/EdGraphPin.h"
@@ -56,7 +57,7 @@ void UK2Node_UnpinEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEd
 	static const FName WorldContextObjectParamName(TEXT("WorldContextObject"));
 	static const FName EventNameParamName(TEXT("EventName"));
 
-	const UFunction* UnpinEventFunction = UGameEventNodeUtils::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, UnpinEvent));
+	const UFunction* UnpinEventFunction = UGameEventBlueprintLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, UnpinEvent));
 
 	if (!UnpinEventFunction)
 	{
@@ -65,7 +66,7 @@ void UK2Node_UnpinEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEd
 	}
 
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-	CallFuncNode->FunctionReference.SetExternalMember(UnpinEventFunction->GetFName(), UGameEventNodeUtils::StaticClass());
+	CallFuncNode->FunctionReference.SetExternalMember(UnpinEventFunction->GetFName(), UGameEventBlueprintLibrary::StaticClass());
 	CallFuncNode->AllocateDefaultPins();
 
 	// Connect execution pins

@@ -2,6 +2,7 @@
 #include "ToolMenu.h"
 #include "EdGraphSchema_K2.h"
 #include "KismetCompiler.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeUtils.h"
 #include "K2Node_CallFunction.h"
 
@@ -20,6 +21,12 @@ void UK2Node_GetEventListenerCount::AllocateDefaultPins()
 	SelfPin->PinFriendlyName = NSLOCTEXT("GameEventNode", "Target", "Target");
 	SelfPin->PinToolTip = NSLOCTEXT("GameEventNode", "Target_Tooltip", "Target object for listening").ToString();
 
+	UEdGraphPin* ReturnValuePin = CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Int, FK2Node_GetEventListenerCountPinName::ReturnValuePinName);
+	ReturnValuePin->PinFriendlyName = NSLOCTEXT("GameEventNode", "GetEventListenerCount_ReturnValue", "Listener Count");
+	ReturnValuePin->PinToolTip = NSLOCTEXT("GameEventNode", "GetEventListenerCount_ReturnValue_Tooltip", "Number of listeners for this event").ToString();
+
+	CreateEventIdentifierPins();
+
 	if (UEdGraphPin* EventIdTypePin = GetEventIdTypePin())
 	{
 		EventIdTypePin->PinToolTip = NSLOCTEXT("GameEventNode", "GetEventListenerCount_EventIdType_Tooltip", "Event ID type: String or GameplayTag").ToString();
@@ -32,12 +39,6 @@ void UK2Node_GetEventListenerCount::AllocateDefaultPins()
 	{
 		EventStringPin->PinToolTip = NSLOCTEXT("GameEventNode", "GetEventListenerCount_EventString_Tooltip", "Event name to check").ToString();
 	}
-
-	UEdGraphPin* ReturnValuePin = CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Int, FK2Node_GetEventListenerCountPinName::ReturnValuePinName);
-	ReturnValuePin->PinFriendlyName = NSLOCTEXT("GameEventNode", "GetEventListenerCount_ReturnValue", "Listener Count");
-	ReturnValuePin->PinToolTip = NSLOCTEXT("GameEventNode", "GetEventListenerCount_ReturnValue_Tooltip", "Number of listeners for this event").ToString();
-
-	CreateEventIdentifierPins();
 }
 
 FText UK2Node_GetEventListenerCount::GetTooltipText() const
@@ -62,7 +63,7 @@ void UK2Node_GetEventListenerCount::ExpandNode(FKismetCompilerContext& CompilerC
 	static const FName WorldContextObjectParamName(TEXT("WorldContextObject"));
 	static const FName EventNameParamName(TEXT("EventName"));
 
-	const UFunction* GetListenerCountFunction = UGameEventNodeUtils::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, GetEventListenerCount));
+	const UFunction* GetListenerCountFunction = UGameEventBlueprintLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, GetEventListenerCount));
 
 	if (!GetListenerCountFunction)
 	{
@@ -71,7 +72,7 @@ void UK2Node_GetEventListenerCount::ExpandNode(FKismetCompilerContext& CompilerC
 	}
 
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-	CallFuncNode->FunctionReference.SetExternalMember(GetListenerCountFunction->GetFName(), UGameEventNodeUtils::StaticClass());
+	CallFuncNode->FunctionReference.SetExternalMember(GetListenerCountFunction->GetFName(), UGameEventBlueprintLibrary::StaticClass());
 	CallFuncNode->AllocateDefaultPins();
 
 	if (UEdGraphPin* CallFuncSelfPin = CallFuncNode->FindPin(WorldContextObjectParamName))

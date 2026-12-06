@@ -2,6 +2,7 @@
 #include "KismetCompiler.h"
 #include "EdGraph/EdGraphPin.h"
 #include "K2Node_CallFunction.h"
+#include "GameEventBlueprintLibrary.h"
 #include "GameEventNodeUtils.h"
 
 #define LOCTEXT_NAMESPACE "UK2Node_RemoveListener"
@@ -68,11 +69,11 @@ void UK2Node_RemoveListener::ExpandNode(FKismetCompilerContext& CompilerContext,
 
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
 
-	const FName CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, RemoveListener);
+	const FName CallFuncName = GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, RemoveListener);
 
 	if (!CallFuncName.IsNone())
 	{
-		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventNodeUtils::StaticClass());
+		CallFuncNode->FunctionReference.SetExternalMember(CallFuncName, UGameEventBlueprintLibrary::StaticClass());
 		CallFuncNode->AllocateDefaultPins();
 
 		UEdGraphPin* WorldContextObjectParam = CallFuncNode->FindPinChecked(WorldContextObjectParamName);

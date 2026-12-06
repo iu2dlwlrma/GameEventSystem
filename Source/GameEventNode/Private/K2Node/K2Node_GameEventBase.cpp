@@ -3,6 +3,7 @@
 #include "BlueprintActionDatabaseRegistrar.h"
 #include "BlueprintNodeSpawner.h"
 #include "GameEventNodeUtils.h"
+#include "GameEventBlueprintLibrary.h"
 #include "EdGraph/EdGraphPin.h"
 #include "GameplayTagContainer.h"
 #include "GameEventNodeTypes.h"
@@ -87,7 +88,10 @@ void UK2Node_GameEventBase::UpdatePinVisibility()
 		EventTagPin->bHidden = false;
 	}
 
-	GetGraph()->NotifyNodeChanged(this);
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
 }
 
 FString UK2Node_GameEventBase::GetCurrentEventName() const
@@ -161,7 +165,7 @@ void UK2Node_GameEventBase::ConnectEventNameWithTagConversion(FKismetCompilerCon
 	else
 	{
 		UK2Node_CallFunction* TagToEventNameNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-		TagToEventNameNode->FunctionReference.SetExternalMember(GET_FUNCTION_NAME_CHECKED(UGameEventNodeUtils, TagToEventName), UGameEventNodeUtils::StaticClass());
+		TagToEventNameNode->FunctionReference.SetExternalMember(GET_FUNCTION_NAME_CHECKED(UGameEventBlueprintLibrary, TagToEventName), UGameEventBlueprintLibrary::StaticClass());
 		TagToEventNameNode->AllocateDefaultPins();
 
 		UEdGraphPin* TagInput = TagToEventNameNode->FindPinChecked(TEXT("InTag"));
