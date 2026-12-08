@@ -6,6 +6,7 @@ UGameEventSystemSettings::UGameEventSystemSettings() : bEnableDebug(true),
 {
 }
 
+#if WITH_EDITOR
 FText UGameEventSystemSettings::GetSectionText() const
 {
 	return NSLOCTEXT("GameEventSystemSettings", "SectionText", "Game Event System");
