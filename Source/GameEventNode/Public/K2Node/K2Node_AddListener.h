@@ -30,6 +30,8 @@ public:
 	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
 	virtual void PinDefaultValueChanged(UEdGraphPin* Pin) override;
 	virtual void PinTypeChanged(UEdGraphPin* Pin) override;
+	virtual void DestroyNode() override;
+	virtual void BeginDestroy() override;
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 
 	/**
@@ -38,11 +40,15 @@ public:
 	 */
 	bool ExtractEventSignature(FString& OutEventName, FEventTypeInfo& OutTypeInfo) const;
 
+	/** Delegate 模式下从全局事件缓存一键同步 DataType 引脚及关联 CustomEvent 参数签名 */
+	bool SyncDataTypePinsFromRegisteredEvent();
+
 protected:
 	virtual bool CheckUpdatePinCondition(const UEdGraphPin* Pin) const override;
 	virtual void UpdatePinVisibility() override;
 
 	void UpdateEventSignature() const;
+	void UnregisterEventSignature() const;
 	bool AnalyzeFunctionAndRegisterEventType() const;
 	bool CheckFunctionParamCount() const;
 	void UpdateCustomEventSignatureFromDataType() const;
@@ -51,6 +57,7 @@ protected:
 
 private:
 	UClass* ResolveTargetClassForFunction() const;
+	FName GetOwnerBlueprintAssetKey() const;
 	void AddDataTypePinAtIndex(const int32 Index = -1);
 	void RemoveDataTypePinAtIndex(const int32 Index = -1);
 	TArray<UEdGraphPin*> GetAllDataTypePins() const;

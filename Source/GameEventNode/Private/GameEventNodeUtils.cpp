@@ -2,6 +2,7 @@
 #include "GameEventBlueprintLibrary.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraphSchema_K2.h"
+#include "Engine/Blueprint.h"
 #include "GameplayTagContainer.h"
 
 bool UGameEventNodeUtils::IsDelegateMode(const UEdGraphPin* Pin)
@@ -206,4 +207,26 @@ UFunction* UGameEventNodeUtils::GetConvertFunction(const UEdGraphPin* DataTypePi
 	}
 
 	return nullptr;
+}
+
+UObject* UGameEventNodeUtils::CanonicalizeSubCategoryObject(UObject* InObject)
+{
+	if (!InObject)
+	{
+		return nullptr;
+	}
+
+	if (UClass* ClassObj = Cast<UClass>(InObject))
+	{
+		if (const UBlueprint* OwnerBP = UBlueprint::GetBlueprintFromClass(ClassObj))
+		{
+			// 蓝图编辑期 SkeletonGeneratedClass 为瞬态 SKEL_* 类，统一映射到可持久化的正式 GeneratedClass
+			if (OwnerBP->GeneratedClass && ClassObj == OwnerBP->SkeletonGeneratedClass)
+			{
+				return OwnerBP->GeneratedClass;
+			}
+		}
+	}
+
+	return InObject;
 }
