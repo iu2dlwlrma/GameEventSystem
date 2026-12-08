@@ -29,6 +29,14 @@
       "Name": "GameEventSystemTest",
       "Type": "Editor",
       "LoadingPhase": "Default"
+    },
+    {
+      "Name": "GameEventShowcase",
+      "Type": "Runtime",
+      "LoadingPhase": "Default",
+      "TargetConfigurationDenyList": [
+        "Shipping"
+      ]
     }
   ],
   "Plugins": [
