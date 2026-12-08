@@ -2130,6 +2130,36 @@ BEGIN_GAME_EVENT_TEST(FGameEventRegressionFixesTest)
 		GAME_EVENT_TEST_TEXT(!IsolatedGCBus->HasEvent(GCEvent), "所有监听者被 GC 回收后非粘性事件应自动移除");
 	}
 
+	// 9. 热路径 10,000 次紧循环 Lambda 吞吐基准（验证日志降级、编辑器签名去重与轻量快照无性能退化）
+	{
+		UGameEventTestReceiver* HotPathReceiver = FGameEventTestHelper::CreateTestReceiver();
+		UObject* HotPathWorldCtx = FGameEventTestHelper::CreateTestWorldContext();
+		const FEventId HotPathEvent(TEXT("ArchFix.HotPath10k"));
+		int32 Count = 0;
+		int64 Checksum = 0;
+		const FString LambdaId = EventManager->AddLambdaListener(HotPathEvent, HotPathReceiver, [&Count, &Checksum](int32 Val)
+		{
+			++Count;
+			Checksum += static_cast<int64>(Val);
+		});
+
+		const double Start = FPlatformTime::Seconds();
+		for (int32 i = 0; i < 10000; ++i)
+		{
+			EventManager->SendEvent(HotPathEvent, HotPathWorldCtx, false, i);
+		}
+		const double ElapsedMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+		const double AvgUs = (ElapsedMs * 1000.0) / 10000.0;
+		EventManager->RemoveLambdaListener(HotPathEvent, LambdaId);
+
+		GAME_EVENT_LOG_INFO("热路径 10,000 次 Lambda 派发耗时: %.2f ms (单次 %.2f us | 吞吐 %.0f evt/s)",
+		                    ElapsedMs, AvgUs, ElapsedMs > 0.0 ? (10000.0 / (ElapsedMs / 1000.0)) : 0.0);
+		GAME_EVENT_TEST_EQUAL(Count, 10000, "10,000 次事件应全部送达");
+		GAME_EVENT_TEST_EQUAL(Checksum, 49995000LL, "10,000 次事件校验和应精确等于 49,995,000");
+		GAME_EVENT_TEST_STR(ElapsedMs < 200.0,
+		                    FString::Printf(TEXT("10,000 次紧循环派发应在 200ms 内完成 (实际 %.2f ms / %.2f us)"), ElapsedMs, AvgUs));
+	}
+
 	FGameEventTestHelper::CleanupTestEnvironment();
 	return true;
 }

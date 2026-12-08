@@ -112,12 +112,12 @@ struct GAMEEVENTSYSTEM_API FEventId
 		Key = TagToEventName(InTag);
 	}
 
-	FString GetName() const
+	const FString& GetName() const
 	{
 		return Key;
 	}
 
-	FString ToString() const
+	const FString& ToString() const
 	{
 		return Key;
 	}
@@ -169,8 +169,8 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 	FString FunctionName;
 	TWeakObjectPtr<UFunction> Function;
 	FEventPropertyDelegate PropertyDelegate;
-	/** 强类型参数列表回调，避免旧版单 FPropertyContext 的 void* 数组偷渡 */
-	TFunction<void(const TArray<FPropertyContext>&)> LambdaFunction;
+	/** 强类型参数列表回调（共享指针封装，避免 SendEvent 快照拷贝时堆克隆 TFunction） */
+	TSharedPtr<TFunction<void(const TArray<FPropertyContext>&)>> LambdaFunction;
 
 	FListenerContext() : Receiver(nullptr),
 	                     Function(nullptr)
@@ -189,7 +189,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 			return true;
 		}
 
-		if (LambdaFunction != nullptr)
+		if (LambdaFunction.IsValid())
 		{
 			return true;
 		}
@@ -223,12 +223,12 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 		{
 			return false;
 		}
-		return LambdaFunction != nullptr;
+		return LambdaFunction.IsValid();
 	}
 
 	uint8 GetListenerKind() const
 	{
-		if (LambdaFunction != nullptr)
+		if (LambdaFunction.IsValid())
 		{
 			return 1;
 		}
@@ -284,7 +284,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 
 		if (KindA == 1)
 		{
-			return &LambdaFunction == &Other.LambdaFunction;
+			return LambdaFunction.Get() == Other.LambdaFunction.Get();
 		}
 
 		if (KindA == 0 && Function.IsValid() && Other.Function.IsValid())
@@ -318,9 +318,9 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 		{
 			Hash = HashCombine(Hash, GetTypeHash(CanonicalId));
 		}
-		else if (Listener.LambdaFunction != nullptr)
+		else if (Listener.LambdaFunction.IsValid())
 		{
-			Hash = HashCombine(Hash, PointerHash(&Listener.LambdaFunction));
+			Hash = HashCombine(Hash, PointerHash(Listener.LambdaFunction.Get()));
 		}
 		return Hash;
 	}

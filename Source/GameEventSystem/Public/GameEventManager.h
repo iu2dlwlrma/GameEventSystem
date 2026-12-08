@@ -41,11 +41,11 @@ public:
 
 #if WITH_EDITOR
 	/** 编辑器期 C++ 侧签名自动上报委托（零建表：C++ 注册或发送事件时自动通知 FGameEventTypeManager） */
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNativeEventSignatureObserved, const FString& /*EventName*/, const TArray<const FProperty*>& /*ParamProperties*/);
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNativeEventSignatureObserved, const FString& /*EventName*/, TArrayView<const FProperty* const> /*ParamProperties*/);
 	static FOnNativeEventSignatureObserved OnNativeEventSignatureObserved;
 
 	/** 向编辑器签名管理器广播 C++ 侧观测到的事件参数签名 */
-	static void NotifyNativeEventSignature(const FString& EventName, const TArray<const FProperty*>& ParamProperties);
+	static void NotifyNativeEventSignature(const FString& EventName, TArrayView<const FProperty* const> ParamProperties);
 #endif
 
 	//~ Begin FGCObject Interface
@@ -119,10 +119,42 @@ public:
 	bool SendEvent(const FEventId& EventId, UObject* WorldContext, const bool bPinned, Args&&... Params);
 
 private:
+	/** 热路径轻量派发快照，避免锁外拷贝 FunctionName FString 与堆克隆 TFunction */
+	struct FDispatchListenerSnapshot
+	{
+		TWeakObjectPtr<> Receiver;
+		TWeakObjectPtr<UFunction> Function;
+		FEventPropertyDelegate PropertyDelegate;
+		TSharedPtr<TFunction<void(const TArray<FPropertyContext>&)>> LambdaFunction;
+
+		bool IsValid() const
+		{
+			return Receiver.IsValid() && (PropertyDelegate.IsBound() || LambdaFunction.IsValid() || Function.IsValid());
+		}
+
+		FString ToDebugString() const
+		{
+			if (!Receiver.IsValid())
+			{
+				return TEXT("Invalid Receiver");
+			}
+			if (const UFunction* Func = Function.Get())
+			{
+				return FString::Printf(TEXT("%s::%s"), *Receiver->GetName(), *Func->GetName());
+			}
+			if (PropertyDelegate.IsBound())
+			{
+				return FString::Printf(TEXT("%s::%s"), *Receiver->GetName(), *PropertyDelegate.GetFunctionName().ToString());
+			}
+			return FString::Printf(TEXT("%s::Lambda"), *Receiver->GetName());
+		}
+	};
+
+	bool DispatchEventInternal(const FEventId& EventId, UObject* WorldContext, bool bPinned, const TArray<FPropertyContext>& PropertyContexts, const FListenerContext* SpecificTarget);
 	bool SendEventInternal(const FEventId& EventId, UObject* WorldContext, const bool bPinned, const TArray<FPropertyContext>& PropertyContexts);
-	void SendEventInternal(const FListenerContext* Listener);
-	void SendPropertyEvent(const FListenerContext* Listener, const FEventId& EventId, const TArray<FPropertyContext>& PropertyContexts);
-	void SendFunctionEvent(const FListenerContext* Listener, const TArray<FPropertyContext>& PropertyContexts);
+	void SendEventInternal(const FDispatchListenerSnapshot& Listener);
+	void SendPropertyEvent(const FDispatchListenerSnapshot& Listener, const FEventId& EventId, const TArray<FPropertyContext>& PropertyContexts);
+	void SendFunctionEvent(UObject* ReceiverObj, UFunction* Func, const TArray<FPropertyContext>& PropertyContexts);
 
 	void ProcessFunctionParameters(const TArray<FProperty*>& Params, const TArray<FPropertyContext>& PropertyContexts, uint8* ParamsBuffer, const FString& FunctionName);
 	void CopyPropertyByType(const FProperty* DestProperty, const FPropertyContext& PropertyContext, uint8* ParamsBuffer);
@@ -192,7 +224,7 @@ FString FGameEventManager::AddLambdaListener(const FEventId& EventId, UObject* R
 	FListenerContext Listener;
 	Listener.Receiver = Receiver;
 	Listener.ReceiverKey = FObjectKey(Receiver);
-	Listener.LambdaFunction = MoveTemp(WrapperLambda);
+	Listener.LambdaFunction = MakeShared<TFunction<void(const TArray<FPropertyContext>&)>>(MoveTemp(WrapperLambda));
 	Listener.FunctionName = FunctionName;
 
 	AddListener(EventId, Listener);
@@ -222,14 +254,10 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 	if constexpr (ParamCount == 0)
 	{
 #if WITH_EDITOR
-		NotifyNativeEventSignature(EventId.GetName(), TArray<const FProperty*>());
+		NotifyNativeEventSignature(EventId.GetName(), TArrayView<const FProperty* const>());
 #endif
-		FEventContext EventContext;
-		EventContext.WorldContext = WorldContext;
-		EventContext.EventId = EventId;
-		EventContext.bPinned = bPinned;
-
-		return SendEvent(EventContext);
+		static const TArray<FPropertyContext> EmptyContexts;
+		return DispatchEventInternal(EventId, WorldContext, bPinned, EmptyContexts, nullptr);
 	}
 	else
 	{
@@ -237,8 +265,8 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 		PropertyContexts.Reserve(ParamCount);
 
 #if WITH_EDITOR
-		TArray<const FProperty*> ObservedProps;
-		ObservedProps.Reserve(ParamCount);
+		const FProperty* ObservedProps[ParamCount];
+		int32 ObservedCount = 0;
 #endif
 
 		([&](auto&& Arg)
@@ -254,15 +282,15 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 			{
 				PropertyContexts.Add(FPropertyContext(Property, const_cast<void*>(static_cast<const void*>(&Arg))));
 #if WITH_EDITOR
-				ObservedProps.Add(Property);
+				ObservedProps[ObservedCount++] = Property;
 #endif
 			}
 		}(std::forward<Args>(Params)), ...);
 
 #if WITH_EDITOR
-		NotifyNativeEventSignature(EventId.GetName(), ObservedProps);
+		NotifyNativeEventSignature(EventId.GetName(), TArrayView<const FProperty* const>(ObservedProps, ObservedCount));
 #endif
 
-		return SendEventInternal(EventId, WorldContext, bPinned, PropertyContexts);
+		return DispatchEventInternal(EventId, WorldContext, bPinned, PropertyContexts, nullptr);
 	}
 }
