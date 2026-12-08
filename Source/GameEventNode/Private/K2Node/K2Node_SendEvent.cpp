@@ -26,8 +26,6 @@ const FName FK2Node_SendEventPinName::ParamDataName(TEXT("ParamData"));
 
 void UK2Node_SendEvent::AllocateDefaultPins()
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::AllocateDefaultPins();
 
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
@@ -59,8 +57,6 @@ FText UK2Node_SendEvent::GetKeywords() const
 
 void UK2Node_SendEvent::PostReconstructNode()
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PostReconstructNode();
 
 	RefreshPinTypes();
@@ -93,8 +89,6 @@ void UK2Node_SendEvent::PostReconstructNode()
 
 void UK2Node_SendEvent::PinDefaultValueChanged(UEdGraphPin* Pin)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PinDefaultValueChanged(Pin);
 
 	if (Pin && (Pin->PinName == FGameEventBasePinNames::EventIdTypePinName ||
@@ -108,8 +102,6 @@ void UK2Node_SendEvent::PinDefaultValueChanged(UEdGraphPin* Pin)
 
 void UK2Node_SendEvent::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>& OldPins)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	AllocateDefaultPins();
 
 	for (const UEdGraphPin* OldPin : OldPins)
@@ -162,8 +154,6 @@ void UK2Node_SendEvent::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>&
 
 void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::ExpandNode(CompilerContext, SourceGraph);
 
 	static TMap<FName, FName> MakeLiteralFunctionTable =
@@ -386,7 +376,6 @@ void UK2Node_SendEvent::UpdateEventTypeNotificationBinding()
 		{
 			BoundEventName = CurrentEventName;
 		}
-		UE_LOG_GAS_EDITOR(TEXT("Bind Event Type Change Notify %s! Node '%d' for event '%s' (%s)"), bBound ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *CurrentEventName, *GetFullName());
 	}
 }
 
@@ -396,8 +385,7 @@ void UK2Node_SendEvent::UnbindEventTypeNotification()
 	{
 		if (FGameEventTypeManager* Manager = FGameEventTypeManager::TryGet())
 		{
-			const bool bUnbound = Manager->UnBindEventTypeNotify(BoundEventName, GetUniqueID());
-			UE_LOG_GAS_EDITOR(TEXT("UnBind Event Type Change Notify %s! Node '%d' for event '%s'"), bUnbound ? TEXT("Success") : TEXT("Failure"), GetUniqueID(), *BoundEventName);
+			Manager->UnBindEventTypeNotify(BoundEventName, GetUniqueID());
 		}
 		BoundEventName.Empty();
 	}
@@ -428,8 +416,6 @@ void UK2Node_SendEvent::RefreshPinTypes()
 		}
 		return;
 	}
-
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME();
 
 	const FString EventName = GetCurrentEventName();
 	const TArray<UEdGraphPin*> CurrentParamDataPins = GetAllParamDataPins();

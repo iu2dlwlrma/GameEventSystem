@@ -8,8 +8,6 @@
 #include "Editor.h"
 #endif
 
-#define LOCTEXT_NAMESPACE "FGameEventSystemModule"
-
 void FGameEventSystemModule::StartupModule()
 {
 #if WITH_GES_DEBUG_LOG
@@ -20,54 +18,24 @@ void FGameEventSystemModule::StartupModule()
 	}
 #endif
 
-	GES_LOG_DISPLAY(TEXT("GameEventSystem module is starting..."));
-
-	const TSharedPtr<FGameEventManager> EventManager = FGameEventManager::Get();
-	if (EventManager.IsValid())
-	{
-		GES_LOG_DISPLAY(TEXT("GameEventManager instance initialized successfully"));
-	}
-	else
-	{
-		GES_LOG_ERROR(TEXT("Failed to initialize GameEventManager instance"));
-	}
+	FGameEventManager::Get();
 
 #if WITH_EDITOR
-	BeginPieDelegate = FEditorDelegates::BeginPIE.AddLambda([](bool bIsSimulating)
+	// PIE 启动与结束时清理默认管理器，避免粘性事件中的 UObject 引用干扰 PIE GC 泄漏检查
+	BeginPieDelegate = FEditorDelegates::BeginPIE.AddLambda([](bool)
 	{
-		GES_LOG_VERY_VERBOSE(TEXT("PIE startup detected, cleaning up..."));
-
-		const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get();
-		if (Manager.IsValid())
-		{
-			Manager->Clear();
-			GES_LOG_VERY_VERBOSE(TEXT("Cleanup completed"));
-		}
+		FGameEventManager::Get()->Clear();
 	});
 
-	// Also clear on EndPIE so pinned UObject references are released before PIE GC leak checks run.
-	EndPieDelegate = FEditorDelegates::EndPIE.AddLambda([](bool bIsSimulating)
+	EndPieDelegate = FEditorDelegates::EndPIE.AddLambda([](bool)
 	{
-		GES_LOG_VERY_VERBOSE(TEXT("PIE shutdown detected, cleaning up..."));
-
-		const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get();
-		if (Manager.IsValid())
-		{
-			Manager->Clear();
-			GES_LOG_VERY_VERBOSE(TEXT("EndPIE cleanup completed"));
-		}
+		FGameEventManager::Get()->Clear();
 	});
-
-	GES_LOG_VERY_VERBOSE(TEXT("PIE begin/end delegates registered"));
 #endif
-
-	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module startup completed"));
 }
 
 void FGameEventSystemModule::ShutdownModule()
 {
-	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module is shutting down..."));
-
 #if WITH_EDITOR
 	if (BeginPieDelegate.IsValid())
 	{
@@ -81,13 +49,9 @@ void FGameEventSystemModule::ShutdownModule()
 	}
 #endif
 
-	// Release manager (and its FGCObject registration + pinned payloads) before clearing cached FProperties.
+	// 先释放管理器及其 FGCObject 粘性载荷，再释放缓存的合成 FProperty
 	FGameEventManager::Shutdown();
 	FGameEventPropertyCache::Get().Clear();
-
-	GES_LOG_VERY_VERBOSE(TEXT("GameEventSystem module shutdown completed"));
 }
-
-#undef LOCTEXT_NAMESPACE
 
 IMPLEMENT_MODULE(FGameEventSystemModule, GameEventSystem);

@@ -38,7 +38,6 @@ FGameEventTypeManager* FGameEventTypeManager::Get()
 	if (!TypeManagerPtr.IsValid())
 	{
 		TypeManagerPtr = MakeShared<FGameEventTypeManager>();
-		UE_LOG_GAS_INFO(TEXT("GameEventTypeManager instance created successfully, hash: 0x%08X"), GetTypeHash(TypeManagerPtr));
 	}
 	return TypeManagerPtr.Get();
 }
@@ -1115,11 +1114,6 @@ bool FGameEventTypeManager::AnalyzeAndRegisterFunctionType(const FString& EventN
 	if (AnalyzeFunctionSignature(Receiver, FunctionName, TypeInfo))
 	{
 		RegisterEventType(EventName, TypeInfo);
-		UE_LOG_GAS_INFO(TEXT("Event[%s] - Auto-registered function type [%s::%s] -> [%s]"),
-		                *EventName,
-		                *Receiver->GetName(),
-		                *FunctionName,
-		                *TypeInfo.ToString());
 		return true;
 	}
 
@@ -1142,12 +1136,6 @@ bool FGameEventTypeManager::AnalyzeAndRegisterNodeFunctionType(const int32 NodeU
 	if (AnalyzeFunctionSignature(Receiver, FunctionName, TypeInfo))
 	{
 		RegisterNodeEventType(NodeUniqueID, EventName, TypeInfo, OwnerAssetKey);
-		UE_LOG_GAS_INFO(TEXT("Event[%s] - Auto-registered node[%d] function type [%s::%s] -> [%s]"),
-		                *EventName,
-		                NodeUniqueID,
-		                *Receiver->GetName(),
-		                *FunctionName,
-		                *TypeInfo.ToString());
 		return true;
 	}
 

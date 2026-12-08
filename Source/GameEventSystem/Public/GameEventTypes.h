@@ -9,6 +9,7 @@
 
 class FReferenceCollector;
 
+/** 单个事件参数的反射属性描述符与数据指针 */
 USTRUCT(BlueprintType)
 struct GAMEEVENTSYSTEM_API FPropertyContext
 {
@@ -18,21 +19,22 @@ struct GAMEEVENTSYSTEM_API FPropertyContext
 	TFieldPath<FProperty> Property;
 	void* PropertyPtr;
 
-	FPropertyContext() : Property(nullptr),
-	                     PropertyPtr(nullptr)
+	FPropertyContext() : Property(nullptr), PropertyPtr(nullptr)
 	{
 	}
 
-	FPropertyContext(FProperty* InProperty, void* InPropertyPtr) : Property(InProperty),
-	                                                               PropertyPtr(InPropertyPtr)
+	FPropertyContext(FProperty* InProperty, void* InPropertyPtr)
+		: Property(InProperty), PropertyPtr(InPropertyPtr)
 	{
 	}
 
+	/** 检查属性描述符与数据地址是否均有效 */
 	bool IsValid() const
 	{
 		return Property.Get() != nullptr && PropertyPtr != nullptr;
 	}
 
+	/** 清空属性与数据引用 */
 	void Clean()
 	{
 		Property = nullptr;
@@ -42,9 +44,7 @@ struct GAMEEVENTSYSTEM_API FPropertyContext
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FEventPropertyDelegate, const TArray<FPropertyContext>&, Property);
 
-/**
- * Owns a heap-allocated deep copy of a single reflected property value for pinned events.
- */
+/** 粘性事件单个参数的堆上深拷贝存储 */
 struct GAMEEVENTSYSTEM_API FPinnedPropertyValue
 {
 	TFieldPath<FProperty> Property;
@@ -60,17 +60,19 @@ struct GAMEEVENTSYSTEM_API FPinnedPropertyValue
 	FPinnedPropertyValue(FPinnedPropertyValue&& Other) noexcept;
 	FPinnedPropertyValue& operator=(FPinnedPropertyValue&& Other) noexcept;
 
+	/** 从参数上下文深拷贝值到堆内存 */
 	bool InitializeFrom(const FPropertyContext& Source);
+	/** 析构并释放持有的堆内存与反射引用 */
 	void Reset();
+	/** 返回当前存储是否有效 */
 	bool IsValid() const { return Property.Get() != nullptr && Data != nullptr; }
+	/** 构造指向当前深拷贝数据的参数上下文视图 */
 	FPropertyContext ToPropertyContext() const { return FPropertyContext(Property.Get(), Data); }
+	/** 向 GC 上报内部持有的 UObject 引用 */
 	void AddReferencedObjects(FReferenceCollector& Collector);
 };
 
-/**
- * Shared, immutable-after-creation heap storage for all parameters of a pinned event.
- * Holding a TSharedPtr snapshot allows safe lock-free dispatch even if UnpinEvent is called mid-callback.
- */
+/** 粘性事件的不可变共享参数载荷，通过 TSharedPtr 快照支持锁外安全派发 */
 struct GAMEEVENTSYSTEM_API FPinnedEventPayload
 {
 	FPinnedEventPayload() = default;
@@ -82,6 +84,7 @@ struct GAMEEVENTSYSTEM_API FPinnedEventPayload
 	TArray<FPinnedPropertyValue> StoredValues;
 	TArray<FPropertyContext> PropertyContexts;
 
+	/** 从参数上下文列表构建深拷贝载荷；参数为空时返回空指针 */
 	static TSharedPtr<FPinnedEventPayload> Create(const TArray<FPropertyContext>& SourceContexts);
 
 	bool HasValidParameters() const { return PropertyContexts.Num() > 0; }
@@ -89,6 +92,7 @@ struct GAMEEVENTSYSTEM_API FPinnedEventPayload
 	void AddReferencedObjects(FReferenceCollector& Collector);
 };
 
+/** 事件唯一标识，支持字符串与 GameplayTag 两种来源 */
 USTRUCT(BlueprintType)
 struct GAMEEVENTSYSTEM_API FEventId
 {
@@ -97,7 +101,7 @@ struct GAMEEVENTSYSTEM_API FEventId
 	UPROPERTY()
 	FGameplayTag Tag;
 
-	/** String format event identifier, format: "A.B.C" */
+	/** 字符串形式事件名，如 "A.B.C" */
 	UPROPERTY(BlueprintReadWrite, Category = "GameEventSystem")
 	FString Key;
 
@@ -112,37 +116,19 @@ struct GAMEEVENTSYSTEM_API FEventId
 		Key = TagToEventName(InTag);
 	}
 
-	const FString& GetName() const
-	{
-		return Key;
-	}
+	const FString& GetName() const { return Key; }
+	const FString& ToString() const { return Key; }
+	bool IsValid() const { return !Key.IsEmpty(); }
 
-	const FString& ToString() const
-	{
-		return Key;
-	}
-
-	bool IsValid() const
-	{
-		return !Key.IsEmpty();
-	}
-
-	bool operator==(const FEventId& Other) const
-	{
-		return Key == Other.Key;
-	}
-
-	bool operator!=(const FEventId& Other) const
-	{
-		return Key != Other.Key;
-	}
+	bool operator==(const FEventId& Other) const { return Key == Other.Key; }
+	bool operator!=(const FEventId& Other) const { return Key != Other.Key; }
 
 	friend uint32 GetTypeHash(const FEventId& EventId)
 	{
 		return GetTypeHash(EventId.Key);
 	}
 
-	/** Convert GameplayTag to event name */
+	/** 将 GameplayTag 规范化为事件名字符串 */
 	static FString TagToEventName(const FGameplayTag InTag)
 	{
 		if (!InTag.IsValid())
@@ -151,8 +137,7 @@ struct GAMEEVENTSYSTEM_API FEventId
 		}
 
 		FString TagString = InTag.ToString();
-		const FString Prefix = TEXT("GameplayTag.");
-
+		static const FString Prefix = TEXT("GameplayTag.");
 		if (TagString.StartsWith(Prefix))
 		{
 			return TagString.RightChop(Prefix.Len());
@@ -161,84 +146,65 @@ struct GAMEEVENTSYSTEM_API FEventId
 	}
 };
 
+/** 监听器绑定类型 */
+enum class EGameEventListenerKind : uint8
+{
+	Function,
+	Lambda,
+	Delegate
+};
+
+/** 单个事件监听器的绑定上下文（支持 UFunction、C++ Lambda 与蓝图动态委托） */
 struct GAMEEVENTSYSTEM_API FListenerContext
 {
 	TWeakObjectPtr<> Receiver;
-	/** 注册时缓存的接收者对象键，供 Receiver 被 GC 销毁后同步清理 ReceiverMap 僵尸条目 */
+	/** 注册时缓存的接收者键，供 Receiver 被 GC 后清理 ReceiverMap 僵尸条目 */
 	FObjectKey ReceiverKey;
 	FString FunctionName;
 	TWeakObjectPtr<UFunction> Function;
 	FEventPropertyDelegate PropertyDelegate;
-	/** 强类型参数列表回调（共享指针封装，避免 SendEvent 快照拷贝时堆克隆 TFunction） */
+	/** 强类型参数列表回调（共享指针避免 SendEvent 快照拷贝时堆克隆 TFunction） */
 	TSharedPtr<TFunction<void(const TArray<FPropertyContext>&)>> LambdaFunction;
 
-	FListenerContext() : Receiver(nullptr),
-	                     Function(nullptr)
+	FListenerContext() : Receiver(nullptr), Function(nullptr)
 	{
 	}
 
+	/** 检查接收者与绑定回调是否有效 */
 	bool IsValid() const
 	{
-		if (!Receiver.IsValid())
-		{
-			return false;
-		}
-
-		if (PropertyDelegate.IsBound())
-		{
-			return true;
-		}
-
-		if (LambdaFunction.IsValid())
-		{
-			return true;
-		}
-
-		return Function.IsValid();
+		return Receiver.IsValid() && (PropertyDelegate.IsBound() || LambdaFunction.IsValid() || Function.IsValid());
 	}
 
+	/** 按 FunctionName 在 Receiver 上解析对应的 UFunction */
 	bool LinkFunction()
 	{
 		if (!Receiver.IsValid() || FunctionName.IsEmpty())
 		{
 			return false;
 		}
-
 		Function = Receiver->FindFunction(FName(*FunctionName));
 		return Function.IsValid();
 	}
 
-	bool IsBoundToDelegate() const
-	{
-		if (!Receiver.IsValid())
-		{
-			return false;
-		}
-		return PropertyDelegate.IsBound();
-	}
+	bool IsBoundToDelegate() const { return Receiver.IsValid() && PropertyDelegate.IsBound(); }
+	bool IsBoundToLambda() const { return Receiver.IsValid() && LambdaFunction.IsValid(); }
 
-	bool IsBoundToLambda() const
-	{
-		if (!Receiver.IsValid())
-		{
-			return false;
-		}
-		return LambdaFunction.IsValid();
-	}
-
-	uint8 GetListenerKind() const
+	/** 返回当前监听器的绑定类型 */
+	EGameEventListenerKind GetListenerKind() const
 	{
 		if (LambdaFunction.IsValid())
 		{
-			return 1;
+			return EGameEventListenerKind::Lambda;
 		}
 		if (PropertyDelegate.IsBound())
 		{
-			return 2;
+			return EGameEventListenerKind::Delegate;
 		}
-		return 0;
+		return EGameEventListenerKind::Function;
 	}
 
+	/** 返回用于去重与哈希的规范标识符 */
 	FString GetCanonicalIdentifier() const
 	{
 		if (!FunctionName.IsEmpty())
@@ -249,7 +215,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 		{
 			return PropertyDelegate.GetFunctionName().ToString();
 		}
-		if (UFunction* FuncPtr = Function.Get())
+		if (const UFunction* FuncPtr = Function.Get())
 		{
 			return FuncPtr->GetName();
 		}
@@ -263,16 +229,12 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 			return false;
 		}
 
-		const uint8 KindA = GetListenerKind();
-		const uint8 KindB = Other.GetListenerKind();
+		const EGameEventListenerKind KindA = GetListenerKind();
+		const EGameEventListenerKind KindB = Other.GetListenerKind();
 		if (KindA != KindB)
 		{
-			// Allow matching a FunctionName-only removal query against a Lambda listener by unique FunctionName
-			if (!FunctionName.IsEmpty() && !Other.FunctionName.IsEmpty())
-			{
-				return FunctionName == Other.FunctionName;
-			}
-			return false;
+			// 允许按 FunctionName 移除已注册的 Lambda 监听器
+			return !FunctionName.IsEmpty() && !Other.FunctionName.IsEmpty() && FunctionName == Other.FunctionName;
 		}
 
 		const FString IdA = GetCanonicalIdentifier();
@@ -282,12 +244,11 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 			return IdA == IdB;
 		}
 
-		if (KindA == 1)
+		if (KindA == EGameEventListenerKind::Lambda)
 		{
 			return LambdaFunction.Get() == Other.LambdaFunction.Get();
 		}
-
-		if (KindA == 0 && Function.IsValid() && Other.Function.IsValid())
+		if (KindA == EGameEventListenerKind::Function && Function.IsValid() && Other.Function.IsValid())
 		{
 			return Function.Get() == Other.Function.Get();
 		}
@@ -326,6 +287,7 @@ struct GAMEEVENTSYSTEM_API FListenerContext
 	}
 };
 
+/** ReceiverMap 中记录的监听条目 */
 struct GAMEEVENTSYSTEM_API FListener
 {
 	FEventId EventId;
@@ -339,35 +301,35 @@ struct GAMEEVENTSYSTEM_API FListener
 	}
 };
 
+/** 事件上下文基础信息 */
 struct GAMEEVENTSYSTEM_API FEventContextBase
 {
 	FEventId EventId;
 	UObject* WorldContext;
 	bool bPinned;
 
-	FEventContextBase() : WorldContext(nullptr),
-	                      bPinned(false)
+	FEventContextBase() : WorldContext(nullptr), bPinned(false)
 	{
 	}
 
-	FEventContextBase(const FString& InEventName, UObject* InWorldContext, const bool InPinned) : EventId(InEventName),
-	                                                                                              WorldContext(InWorldContext),
-	                                                                                              bPinned(InPinned)
+	FEventContextBase(const FString& InEventName, UObject* InWorldContext, const bool InPinned)
+		: EventId(InEventName), WorldContext(InWorldContext), bPinned(InPinned)
 	{
 	}
 };
 
+/** 事件派发与表内存储上下文 */
 struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 {
 	TArray<FListenerContext> Listeners;
 
-	/** Transient parameter references used during synchronous SendEvent dispatch. */
+	/** 同步 SendEvent 期间的临时参数引用列表 */
 	TArray<FPropertyContext> PropertyContexts;
 
-	/** Owned deep-copied parameter storage for pinned events (safe across stack unwind and GC). */
+	/** 粘性事件的堆上深拷贝参数载荷 */
 	TSharedPtr<FPinnedEventPayload> PinnedPayload;
 
-	/** 粘性事件所属的关卡 World（若由 GameInstance 级对象发送则为空，切关时仅清理归属旧 World 的粘性事件） */
+	/** 粘性事件所属关卡 World（由 GameInstance 级对象发送时为空，切关仅清理归属旧 World 的粘性事件） */
 	TWeakObjectPtr<class UWorld> PinnedWorld;
 
 	FListenerContext* SpecificTarget;
@@ -376,8 +338,8 @@ struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 	{
 	}
 
-	FEventContext(const FEventContextBase& Context) : FEventContextBase(Context),
-	                                                  SpecificTarget(nullptr)
+	FEventContext(const FEventContextBase& Context)
+		: FEventContextBase(Context), SpecificTarget(nullptr)
 	{
 	}
 
@@ -390,28 +352,5 @@ struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 	{
 		SpecificTarget = InSpecificTarget;
 		PropertyContexts.Add(FPropertyContext(Property, PropertyPtr));
-	}
-
-	void SetPropertyContexts(const TArray<FPropertyContext>& Contexts)
-	{
-		PropertyContexts = Contexts;
-	}
-
-	int32 GetParameterCount() const
-	{
-		if (PinnedPayload.IsValid())
-		{
-			return PinnedPayload->GetParameterCount();
-		}
-		return PropertyContexts.Num();
-	}
-
-	bool HasValidParameters() const
-	{
-		if (PinnedPayload.IsValid())
-		{
-			return PinnedPayload->HasValidParameters();
-		}
-		return PropertyContexts.Num() > 0;
 	}
 };

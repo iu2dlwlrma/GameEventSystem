@@ -5,48 +5,27 @@
 
 DEFINE_LOG_CATEGORY(LogGameEventNode);
 
+/** 编辑器蓝图节点模块，负责注册自定义图表节点工厂并管理事件类型缓存生命周期 */
 class FGameEventNodeModule final : public IModuleInterface
 {
 public:
 	virtual void StartupModule() override
 	{
-		UE_LOG_GAS_INFO(TEXT("GameEventNode module is starting..."));
-
 		FGameEventTypeManager::Get()->Initialize();
 
-		GraphNodeFactory = MakeShareable(new FGameEventGraphNodeFactory());
-
-		if (GraphNodeFactory.IsValid())
-		{
-			FEdGraphUtilities::RegisterVisualNodeFactory(GraphNodeFactory);
-			UE_LOG_GAS_INFO(TEXT("GameEventNodeGraphNodeFactory registered successfully"));
-		}
-		else
-		{
-			UE_LOG_GAS_ERROR(TEXT("Failed to create GameEventNodeGraphNodeFactory"));
-		}
-
-		UE_LOG_GAS_INFO(TEXT("GameEventNode module startup completed"));
+		GraphNodeFactory = MakeShared<FGameEventGraphNodeFactory>();
+		FEdGraphUtilities::RegisterVisualNodeFactory(GraphNodeFactory);
 	}
 
 	virtual void ShutdownModule() override
 	{
-		UE_LOG_GAS_INFO(TEXT("GameEventNode module is shutting down..."));
-
 		if (GraphNodeFactory.IsValid())
 		{
 			FEdGraphUtilities::UnregisterVisualNodeFactory(GraphNodeFactory);
 			GraphNodeFactory.Reset();
-			UE_LOG_GAS_INFO(TEXT("GameEventNodeGraphNodeFactory unregistered successfully"));
-		}
-		else
-		{
-			UE_LOG_GAS_WARNING(TEXT("GameEventNodeGraphNodeFactory is already null, skipping unregister operation"));
 		}
 
 		FGameEventTypeManager::Destroy();
-
-		UE_LOG_GAS_INFO(TEXT("GameEventNode module shutdown completed"));
 	}
 
 private:

@@ -2,18 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/UnrealType.h"
-#include "UObject/PropertyPortFlags.h"
 #include "UObject/Class.h"
-#include "Engine/Engine.h"
 #include "Templates/UnrealTypeTraits.h"
-#include "Math/Vector.h"
-#include "Serialization/MemoryWriter.h"
 #include "GameEventTypes.h"
+#include "Logger.h"
 #include <atomic>
+#include <tuple>
 #include <type_traits>
 #include <utility>
-#include <functional>
-#include "Logger.h"
 
 /**
  * Thread-safe owner and cache for synthetic FProperty descriptors created from C++ types.
@@ -461,15 +457,12 @@ private:
 		return CreatePropertyWrapper<std::decay_t<TLambdaArgType<std::decay_t<Lambda>, Indices>>...>(std::forward<Lambda>(InLambda));
 	}
 
-	/** 从已通过校验的 FPropertyContext 中安全提取目标类型 T（含 float/double 双向安全转换） */
+	/** 从已通过校验的 FPropertyContext 提取目标类型 T（含 float/double 双向安全转换） */
 	template<typename T>
 	static T ExtractParameterValue(const FPropertyContext& Context)
 	{
 		const FProperty* Prop = Context.Property.Get();
-		if (!Prop || !Context.PropertyPtr)
-		{
-			return T {};
-		}
+		check(Prop && Context.PropertyPtr);
 
 		if constexpr (std::is_pointer_v<T> && std::is_base_of_v<UObject, std::remove_cv_t<std::remove_pointer_t<T>>>)
 		{
@@ -552,7 +545,7 @@ private:
 		static_assert(std::is_enum_v<T>, "T must be an enum type");
 
 		UEnum* EnumClass = StaticEnum<T>();
-		if (EnumClass && IsValid(EnumClass))
+		if (EnumClass)
 		{
 			FEnumProperty* EnumProperty = new FEnumProperty(Owner, *PropertyName);
 			EnumProperty->SetEnum(EnumClass);
@@ -691,9 +684,6 @@ private:
 			return nullptr;
 		}
 	}
-
-	template<typename T, typename Lambda>
-	static void ExtractAndInvokeValue(const void* PropertyPtr, Lambda&& InLambda);
 
 	template<typename T>
 	static constexpr const TCHAR* GetBasicTypePropertyName()
@@ -882,45 +872,6 @@ FProperty* FGameEventPropertyHelper::GetPropertyForType(const UObject* Context, 
 	}
 
 	return GetCachedPropertyForType<T>();
-}
-
-template<typename T, typename Lambda>
-void FGameEventPropertyHelper::ExtractAndInvokeValue(const void* PropertyPtr, Lambda&& InLambda)
-{
-	if constexpr (!std::is_void_v<typename TTypeToPropertyType<T>::PropertyType>)
-	{
-		using PropertyType = typename TTypeToPropertyType<T>::PropertyType;
-
-		if constexpr (std::is_same_v<PropertyType, FObjectProperty>)
-		{
-			UObject* ObjectPtr = *static_cast<UObject* const*>(PropertyPtr);
-			if constexpr (std::is_same_v<T, std::nullptr_t>)
-			{
-				InLambda(nullptr);
-			}
-			else
-			{
-				T CastedPtr = Cast<std::remove_cv_t<std::remove_pointer_t<T>>>(ObjectPtr);
-				InLambda(CastedPtr);
-			}
-		}
-		else if constexpr (std::is_enum_v<T>)
-		{
-			using UnderlyingType = std::underlying_type_t<T>;
-			T Value = static_cast<T>(*static_cast<const UnderlyingType*>(PropertyPtr));
-			InLambda(Value);
-		}
-		else
-		{
-			T Value = *static_cast<const T*>(PropertyPtr);
-			InLambda(Value);
-		}
-	}
-	else
-	{
-		const T& Value = *static_cast<const T*>(PropertyPtr);
-		InLambda(Value);
-	}
 }
 
 template<typename... Args, typename Lambda>
