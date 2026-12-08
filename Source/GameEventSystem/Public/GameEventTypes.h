@@ -164,10 +164,13 @@ struct GAMEEVENTSYSTEM_API FEventId
 struct GAMEEVENTSYSTEM_API FListenerContext
 {
 	TWeakObjectPtr<> Receiver;
+	/** 注册时缓存的接收者对象键，供 Receiver 被 GC 销毁后同步清理 ReceiverMap 僵尸条目 */
+	FObjectKey ReceiverKey;
 	FString FunctionName;
 	TWeakObjectPtr<UFunction> Function;
 	FEventPropertyDelegate PropertyDelegate;
-	TFunction<void(const FPropertyContext&)> LambdaFunction;
+	/** 强类型参数列表回调，避免旧版单 FPropertyContext 的 void* 数组偷渡 */
+	TFunction<void(const TArray<FPropertyContext>&)> LambdaFunction;
 
 	FListenerContext() : Receiver(nullptr),
 	                     Function(nullptr)
@@ -363,6 +366,9 @@ struct GAMEEVENTSYSTEM_API FEventContext : FEventContextBase
 
 	/** Owned deep-copied parameter storage for pinned events (safe across stack unwind and GC). */
 	TSharedPtr<FPinnedEventPayload> PinnedPayload;
+
+	/** 粘性事件所属的关卡 World（若由 GameInstance 级对象发送则为空，切关时仅清理归属旧 World 的粘性事件） */
+	TWeakObjectPtr<class UWorld> PinnedWorld;
 
 	FListenerContext* SpecificTarget;
 

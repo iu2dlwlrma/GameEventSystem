@@ -8,6 +8,7 @@
 #include "Templates/UnrealTypeTraits.h"
 #include "Math/Vector.h"
 #include "Serialization/MemoryWriter.h"
+#include "GameEventTypes.h"
 #include <atomic>
 #include <type_traits>
 #include <utility>
@@ -251,11 +252,17 @@ UScriptStruct* GetUniversalStruct()
 	}
 }
 
-template<typename T>
+/** 校验反射属性 FProperty 是否与 C++ 目标类型 T 兼容；容器内部元素开启严格内存布局匹配以防强转 UB */
+template<typename T, bool bStrictLayout = false>
 struct TPropertyMatcher
 {
 	static bool DoesMatchProperty(const FProperty* P)
 	{
+		if (!P)
+		{
+			return false;
+		}
+
 		if constexpr (!std::is_void_v<typename TTypeToPropertyType<T>::PropertyType>)
 		{
 			using PropertyType = typename TTypeToPropertyType<T>::PropertyType;
@@ -268,6 +275,39 @@ struct TPropertyMatcher
 					return ExpectedStruct && StructProp->Struct == ExpectedStruct;
 				}
 				return false;
+			}
+			else if constexpr (std::is_same_v<PropertyType, FObjectProperty>)
+			{
+				const FObjectProperty* ObjProp = CastField<FObjectProperty>(P);
+				if (!ObjProp || !ObjProp->PropertyClass)
+				{
+					return false;
+				}
+				if constexpr (std::is_same_v<T, std::nullptr_t>)
+				{
+					return true;
+				}
+				else
+				{
+					using RawObjType = std::remove_cv_t<std::remove_pointer_t<T>>;
+					const UClass* ExpectedClass = RawObjType::StaticClass();
+					if constexpr (bStrictLayout)
+					{
+						// 容器元素按指针类型强转拷贝，必须要求 UClass 完全一致或父类容纳子类
+						return ObjProp->PropertyClass == ExpectedClass;
+					}
+					else
+					{
+						// 顶层标量指针允许继承链上下转型（提取时走 Cast<RawObjType> 运行时校验）
+						return ObjProp->PropertyClass->IsChildOf(ExpectedClass) ||
+						       ExpectedClass->IsChildOf(ObjProp->PropertyClass);
+					}
+				}
+			}
+			else if constexpr (!bStrictLayout && (std::is_same_v<T, float> || std::is_same_v<T, double>))
+			{
+				// UE5 蓝图实数默认为 double，顶层标量允许 float <-> double 双向安全转换
+				return CastField<FFloatProperty>(P) != nullptr || CastField<FDoubleProperty>(P) != nullptr;
 			}
 			else if constexpr (std::is_enum_v<T>)
 			{
@@ -308,35 +348,35 @@ struct TPropertyMatcher
 	}
 };
 
-template<typename ContainedType>
-struct TPropertyMatcher<TArray<ContainedType>>
+template<typename ContainedType, bool bStrictLayout>
+struct TPropertyMatcher<TArray<ContainedType>, bStrictLayout>
 {
 	static bool DoesMatchProperty(const FProperty* P)
 	{
 		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(P);
-		return ArrayProperty && TPropertyMatcher<ContainedType>::DoesMatchProperty(ArrayProperty->Inner);
+		return ArrayProperty && TPropertyMatcher<ContainedType, true>::DoesMatchProperty(ArrayProperty->Inner);
 	}
 };
 
-template<typename ContainedType>
-struct TPropertyMatcher<TSet<ContainedType>>
+template<typename ContainedType, bool bStrictLayout>
+struct TPropertyMatcher<TSet<ContainedType>, bStrictLayout>
 {
 	static bool DoesMatchProperty(const FProperty* P)
 	{
 		const FSetProperty* SetProperty = CastField<FSetProperty>(P);
-		return SetProperty && TPropertyMatcher<ContainedType>::DoesMatchProperty(SetProperty->ElementProp);
+		return SetProperty && TPropertyMatcher<ContainedType, true>::DoesMatchProperty(SetProperty->ElementProp);
 	}
 };
 
-template<typename KeyType, typename ValueType>
-struct TPropertyMatcher<TMap<KeyType, ValueType>>
+template<typename KeyType, typename ValueType, bool bStrictLayout>
+struct TPropertyMatcher<TMap<KeyType, ValueType>, bStrictLayout>
 {
 	static bool DoesMatchProperty(const FProperty* P)
 	{
 		const FMapProperty* MapProperty = CastField<FMapProperty>(P);
 		return MapProperty &&
-		       TPropertyMatcher<KeyType>::DoesMatchProperty(MapProperty->KeyProp) &&
-		       TPropertyMatcher<ValueType>::DoesMatchProperty(MapProperty->ValueProp);
+		       TPropertyMatcher<KeyType, true>::DoesMatchProperty(MapProperty->KeyProp) &&
+		       TPropertyMatcher<ValueType, true>::DoesMatchProperty(MapProperty->ValueProp);
 	}
 };
 
@@ -358,9 +398,56 @@ public:
 	template<typename Lambda>
 	static auto CreatePropertyWrapperFromLambda(Lambda&& InLambda);
 
+#if WITH_EDITOR
+	/** 推导 C++ Lambda 形参列表对应的反射属性数组，供编辑器自动感知 C++ 事件签名 */
+	template<typename Lambda>
+	static void CollectLambdaParameterProperties(TArray<const FProperty*>& OutProperties);
+#endif
+
 private:
 	template<typename T>
 	static FProperty* CreatePropertyForType(FFieldVariant Owner);
+
+#if WITH_EDITOR
+	template<typename Lambda, size_t... Indices>
+	static void CollectLambdaParameterPropertiesHelper(TArray<const FProperty*>& OutProperties, std::index_sequence<Indices...>)
+	{
+		OutProperties.Reset();
+		OutProperties.Reserve(sizeof...(Indices));
+		(OutProperties.Add(GetCachedPropertyForType<std::decay_t<TLambdaArgType<std::decay_t<Lambda>, Indices>>>()), ...);
+	}
+#endif
+
+	/** 校验全部参数上下文与目标形参类型严格匹配，任一失败即拒绝执行用户 Lambda */
+	template<typename... Args, size_t... Indices>
+	static bool ValidateVariadicParameters(const TArray<FPropertyContext>& PropertyContexts, std::index_sequence<Indices...>)
+	{
+		bool bAllValid = true;
+		([&]()
+		{
+			if (!bAllValid)
+			{
+				return;
+			}
+			const FPropertyContext& Ctx = PropertyContexts[Indices];
+			const FProperty* Prop = Ctx.Property.Get();
+			if (!Prop || !Ctx.PropertyPtr)
+			{
+				GES_LOG_ERROR(TEXT("LambdaListener - Parameter[%zu] has invalid FPropertyContext, aborting callback."), Indices);
+				bAllValid = false;
+				return;
+			}
+			if (!TPropertyMatcher<Args>::DoesMatchProperty(Prop))
+			{
+				GES_LOG_ERROR(TEXT("LambdaListener - Parameter[%zu] type mismatch: expected %s, got %s. Aborting callback."),
+				              Indices,
+				              GetPropertyNameForType<Args>(),
+				              *Prop->GetCPPType());
+				bAllValid = false;
+			}
+		}(), ...);
+		return bAllValid;
+	}
 
 	template<typename... Args, typename Lambda, size_t... Indices>
 	static void ExtractAndInvokeVariadicLambda(Lambda&& InLambda, const TArray<FPropertyContext>& PropertyContexts, std::index_sequence<Indices...>)
@@ -374,18 +461,13 @@ private:
 		return CreatePropertyWrapper<std::decay_t<TLambdaArgType<std::decay_t<Lambda>, Indices>>...>(std::forward<Lambda>(InLambda));
 	}
 
+	/** 从已通过校验的 FPropertyContext 中安全提取目标类型 T（含 float/double 双向安全转换） */
 	template<typename T>
 	static T ExtractParameterValue(const FPropertyContext& Context)
 	{
-		if (!Context.Property.Get() || !Context.PropertyPtr)
+		const FProperty* Prop = Context.Property.Get();
+		if (!Prop || !Context.PropertyPtr)
 		{
-			GES_LOG_WARNING(TEXT("ExtractParameterValue - Invalid property context"));
-			return T {};
-		}
-
-		if (!TPropertyMatcher<T>::DoesMatchProperty(Context.Property.Get()))
-		{
-			GES_LOG_WARNING(TEXT("ExtractParameterValue - Type mismatch: expected %s"), GetPropertyNameForType<T>());
 			return T {};
 		}
 
@@ -393,6 +475,22 @@ private:
 		{
 			UObject* ObjectPtr = *static_cast<UObject* const*>(Context.PropertyPtr);
 			return Cast<std::remove_cv_t<std::remove_pointer_t<T>>>(ObjectPtr);
+		}
+		else if constexpr (std::is_same_v<T, float>)
+		{
+			if (const FDoubleProperty* DoubleProp = CastField<FDoubleProperty>(Prop))
+			{
+				return static_cast<float>(DoubleProp->GetPropertyValue(Context.PropertyPtr));
+			}
+			return *static_cast<const float*>(Context.PropertyPtr);
+		}
+		else if constexpr (std::is_same_v<T, double>)
+		{
+			if (const FFloatProperty* FloatProp = CastField<FFloatProperty>(Prop))
+			{
+				return static_cast<double>(FloatProp->GetPropertyValue(Context.PropertyPtr));
+			}
+			return *static_cast<const double*>(Context.PropertyPtr);
 		}
 		else if constexpr (std::is_enum_v<T>)
 		{
@@ -828,33 +926,38 @@ void FGameEventPropertyHelper::ExtractAndInvokeValue(const void* PropertyPtr, La
 template<typename... Args, typename Lambda>
 auto FGameEventPropertyHelper::CreatePropertyWrapper(Lambda&& InLambda)
 {
-	return [InLambda = std::forward<Lambda>(InLambda)](const FPropertyContext& Property) mutable -> void
+	return [InLambda = std::forward<Lambda>(InLambda)](const TArray<FPropertyContext>& PropertyContexts) mutable -> void
 	{
 		constexpr size_t ParamCount = sizeof...(Args);
 
 		if constexpr (ParamCount == 0)
 		{
+			if (PropertyContexts.Num() != 0)
+			{
+				GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected 0, got %d"), PropertyContexts.Num());
+				return;
+			}
 			InLambda();
 			return;
 		}
-
-		if (!Property.PropertyPtr)
+		else
 		{
-			GES_LOG_WARNING(TEXT("CreatePropertyWrapper - PropertyPtr is null"));
-			return;
+			if (PropertyContexts.Num() != static_cast<int32>(ParamCount))
+			{
+				GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected %zu, got %d"),
+				                ParamCount,
+				                PropertyContexts.Num());
+				return;
+			}
+
+			// 两阶段派发：必须全部形参通过严格类型校验后才执行用户回调，拒绝喂伪造默认值
+			if (!ValidateVariadicParameters<Args...>(PropertyContexts, std::make_index_sequence<ParamCount> {}))
+			{
+				return;
+			}
+
+			ExtractAndInvokeVariadicLambda<Args...>(InLambda, PropertyContexts, std::make_index_sequence<ParamCount> {});
 		}
-
-		const TArray<FPropertyContext>* PropertyContexts = static_cast<const TArray<FPropertyContext>*>(Property.PropertyPtr);
-
-		if (!PropertyContexts || PropertyContexts->Num() != ParamCount)
-		{
-			GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected %zu, got %d"),
-			                ParamCount,
-			                PropertyContexts ? PropertyContexts->Num() : 0);
-			return;
-		}
-
-		ExtractAndInvokeVariadicLambda<Args...>(InLambda, *PropertyContexts, std::make_index_sequence<ParamCount> {});
 	};
 }
 
@@ -866,3 +969,14 @@ auto FGameEventPropertyHelper::CreatePropertyWrapperFromLambda(Lambda&& InLambda
 		std::make_index_sequence<TLambdaArgsCount<std::decay_t<Lambda>>> {}
 	);
 }
+
+#if WITH_EDITOR
+template<typename Lambda>
+void FGameEventPropertyHelper::CollectLambdaParameterProperties(TArray<const FProperty*>& OutProperties)
+{
+	CollectLambdaParameterPropertiesHelper<Lambda>(
+		OutProperties,
+		std::make_index_sequence<TLambdaArgsCount<std::decay_t<Lambda>>> {}
+	);
+}
+#endif

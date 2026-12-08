@@ -24,10 +24,29 @@ public:
 	FGameEventManager(FGameEventManager&&) = delete;
 	FGameEventManager& operator=(FGameEventManager&&) = delete;
 
-	static TSharedPtr<FGameEventManager> Get();
+	/** 获取事件管理器：传入 WorldContextObject 时自动路由到所属 GameInstance 的独立实例，无 World 时回退默认实例 */
+	static TSharedPtr<FGameEventManager> Get(const UObject* WorldContextObject = nullptr);
 	static void Shutdown();
 
 	void Clear();
+
+	/** 清理归属指定旧 UWorld 的失效监听者与关卡级粘性事件，防止切关泄漏 */
+	void CleanupForWorld(const UWorld* World);
+
+	/** 清扫已被 GC 销毁的监听者在 ReceiverMap、EventMap 与 LambdaListenerMap 中的僵尸条目 */
+	void PurgeStaleReceivers();
+
+	/** 返回当前 ReceiverMap 的键数量（供诊断与内存泄漏回归测试校验） */
+	int32 GetReceiverMapCount() const;
+
+#if WITH_EDITOR
+	/** 编辑器期 C++ 侧签名自动上报委托（零建表：C++ 注册或发送事件时自动通知 FGameEventTypeManager） */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNativeEventSignatureObserved, const FString& /*EventName*/, const TArray<const FProperty*>& /*ParamProperties*/);
+	static FOnNativeEventSignatureObserved OnNativeEventSignatureObserved;
+
+	/** 向编辑器签名管理器广播 C++ 侧观测到的事件参数签名 */
+	static void NotifyNativeEventSignature(const FString& EventName, const TArray<const FProperty*>& ParamProperties);
+#endif
 
 	//~ Begin FGCObject Interface
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
@@ -116,8 +135,11 @@ private:
 	void CopyObjectProperty(FProperty* DestProperty, const FObjectProperty* ObjProp, const void* SrcPtr, uint8* ParamsBuffer);
 	void CopyByteToEnumProperty(FProperty* DestProperty, const FByteProperty* ByteProp, const void* SrcPtr, uint8* ParamsBuffer);
 	void CopyEnumToByteProperty(FProperty* DestProperty, const FEnumProperty* EnumProp, const void* SrcPtr, uint8* ParamsBuffer);
+	void CopyFloatDoubleProperty(FProperty* DestProperty, const FProperty* SrcProp, const void* SrcPtr, uint8* ParamsBuffer);
 	int32 RemoveListenersForReceiverInternal(const UObject* Receiver, const TSet<FEventId>* EventsToProcess = nullptr);
 	void RemoveListenerFromEvent(const FEventId& EventId, const FListenerContext& Listener);
+	/** 锁内按缓存的 FObjectKey 同步清理 ReceiverMap 中的僵尸条目 */
+	void RemoveReceiverEntryLocked(const FObjectKey& ReceiverKey, const FEventId& EventId, const FListenerContext& Listener);
 
 #pragma endregion "Send"
 
@@ -148,6 +170,9 @@ private:
 
 	// Atomic counter to generate unique Lambda listener IDs
 	std::atomic<uint64> LambdaListenerIdCounter;
+
+	/** PostGC 自动清扫僵尸接收者的委托句柄 */
+	FDelegateHandle PostGarbageCollectHandle;
 };
 
 template<typename Lambda>
@@ -166,10 +191,21 @@ FString FGameEventManager::AddLambdaListener(const FEventId& EventId, UObject* R
 
 	FListenerContext Listener;
 	Listener.Receiver = Receiver;
+	Listener.ReceiverKey = FObjectKey(Receiver);
 	Listener.LambdaFunction = MoveTemp(WrapperLambda);
 	Listener.FunctionName = FunctionName;
 
 	AddListener(EventId, Listener);
+
+#if WITH_EDITOR
+	if (EventId.IsValid())
+	{
+		TArray<const FProperty*> ParamProps;
+		FGameEventPropertyHelper::CollectLambdaParameterProperties<Lambda>(ParamProps);
+		NotifyNativeEventSignature(EventId.GetName(), ParamProps);
+	}
+#endif
+
 	return FunctionName;
 }
 
@@ -185,6 +221,9 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 
 	if constexpr (ParamCount == 0)
 	{
+#if WITH_EDITOR
+		NotifyNativeEventSignature(EventId.GetName(), TArray<const FProperty*>());
+#endif
 		FEventContext EventContext;
 		EventContext.WorldContext = WorldContext;
 		EventContext.EventId = EventId;
@@ -196,6 +235,11 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 	{
 		TArray<FPropertyContext> PropertyContexts;
 		PropertyContexts.Reserve(ParamCount);
+
+#if WITH_EDITOR
+		TArray<const FProperty*> ObservedProps;
+		ObservedProps.Reserve(ParamCount);
+#endif
 
 		([&](auto&& Arg)
 		{
@@ -209,8 +253,15 @@ bool FGameEventManager::SendEvent(const FEventId& EventId, UObject* WorldContext
 			if (FProperty* Property = FGameEventPropertyHelper::GetPropertyForType<ArgType>(WorldContext, Arg))
 			{
 				PropertyContexts.Add(FPropertyContext(Property, const_cast<void*>(static_cast<const void*>(&Arg))));
+#if WITH_EDITOR
+				ObservedProps.Add(Property);
+#endif
 			}
 		}(std::forward<Args>(Params)), ...);
+
+#if WITH_EDITOR
+		NotifyNativeEventSignature(EventId.GetName(), ObservedProps);
+#endif
 
 		return SendEventInternal(EventId, WorldContext, bPinned, PropertyContexts);
 	}

@@ -13,7 +13,7 @@ void UGameEventBlueprintLibrary::AddListener_ByFuncName(UObject* WorldContextObj
 	Listener.Receiver = WorldContextObject;
 	Listener.FunctionName = FunctionName;
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		Manager->AddListener(FEventId(EventName), Listener);
 	}
@@ -30,7 +30,7 @@ void UGameEventBlueprintLibrary::AddListener_ByDelegate(UObject* WorldContextObj
 	Listener.Receiver = WorldContextObject;
 	Listener.PropertyDelegate = PropertyDelegate;
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		Manager->AddListener(FEventId(EventName), Listener);
 	}
@@ -43,7 +43,7 @@ void UGameEventBlueprintLibrary::RemoveListener(UObject* WorldContextObject, con
 		return;
 	}
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		Manager->RemoveAllListenersForReceiver(FEventId(EventName), WorldContextObject);
 	}
@@ -87,7 +87,7 @@ void UGameEventBlueprintLibrary::ExecuteSendEventFromThunk(FFrame& Stack, int32 
 	P_NATIVE_BEGIN;
 		if (IsValid(EventContext.WorldContext) && EventContext.EventId.IsValid())
 		{
-			if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+			if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(EventContext.WorldContext); Manager.IsValid())
 			{
 				Manager->SendEvent(EventContext);
 			}
@@ -213,7 +213,7 @@ void UGameEventBlueprintLibrary::SendEvent_NoParam(UObject* WorldContextObject, 
 	}
 
 	const FEventContextBase EventContext(EventName, WorldContextObject, bPinned);
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		Manager->SendEvent(EventContext);
 	}
@@ -226,7 +226,7 @@ void UGameEventBlueprintLibrary::UnpinEvent(UObject* WorldContextObject, const F
 		return;
 	}
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		Manager->UnpinEvent(FEventId(EventName));
 	}
@@ -239,7 +239,7 @@ bool UGameEventBlueprintLibrary::HasEvent(UObject* WorldContextObject, const FSt
 		return false;
 	}
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		return Manager->HasEvent(FEventId(EventName));
 	}
@@ -254,7 +254,7 @@ int32 UGameEventBlueprintLibrary::GetEventListenerCount(UObject* WorldContextObj
 		return 0;
 	}
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(WorldContextObject); Manager.IsValid())
 	{
 		return Manager->GetEventListenerCount(FEventId(EventName));
 	}
@@ -269,7 +269,7 @@ void UGameEventBlueprintLibrary::RemoveAllListenersForReceiver(UObject* Receiver
 		return;
 	}
 
-	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(); Manager.IsValid())
+	if (const TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(Receiver); Manager.IsValid())
 	{
 		Manager->RemoveAllListenersForReceiver(Receiver);
 	}

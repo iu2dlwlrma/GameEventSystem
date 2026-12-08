@@ -1,23 +1,55 @@
 #include "GameEventManager.h"
+#include "GameEventSubsystem.h"
 #include "GameEventTypes.h"
 #include "Logger.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
 FCriticalSection FGameEventManager::SingletonCriticalSection;
 TSharedPtr<FGameEventManager> FGameEventManager::PrivateDefaultManager = nullptr;
 
+#if WITH_EDITOR
+FGameEventManager::FOnNativeEventSignatureObserved FGameEventManager::OnNativeEventSignatureObserved;
+
+void FGameEventManager::NotifyNativeEventSignature(const FString& EventName, const TArray<const FProperty*>& ParamProperties)
+{
+	// 编辑器签名上报与蓝图引脚刷新必须在 GameThread 执行，同时避免后台工作线程高并发触发 MulticastDelegate 的 MTAccessDetector
+	if (!IsInGameThread() || EventName.IsEmpty() || !OnNativeEventSignatureObserved.IsBound())
+	{
+		return;
+	}
+	OnNativeEventSignatureObserved.Broadcast(EventName, ParamProperties);
+}
+#endif
+
 FGameEventManager::FGameEventManager() : LambdaListenerIdCounter(1)
 {
+	PostGarbageCollectHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddRaw(
+		this, &FGameEventManager::PurgeStaleReceivers);
 }
 
 FGameEventManager::~FGameEventManager()
 {
+	if (PostGarbageCollectHandle.IsValid())
+	{
+		FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollectHandle);
+		PostGarbageCollectHandle.Reset();
+	}
 	Clear();
 }
 
-TSharedPtr<FGameEventManager> FGameEventManager::Get()
+TSharedPtr<FGameEventManager> FGameEventManager::Get(const UObject* WorldContextObject)
 {
+	if (WorldContextObject)
+	{
+		if (TSharedPtr<FGameEventManager> SubsystemManager = UGameEventSubsystem::ResolveEventManager(WorldContextObject))
+		{
+			return SubsystemManager;
+		}
+	}
+
 	FScopeLock Lock(&SingletonCriticalSection);
 	if (!PrivateDefaultManager.IsValid())
 	{
@@ -57,6 +89,144 @@ void FGameEventManager::Clear()
 	LambdaListenerIdCounter.store(1);
 
 	GES_LOG_DISPLAY(TEXT("GameEventManager cleanup completed - cleared %d events, %d receivers, %d LambdaListeners"), EventCount, ReceiverCount, LambdaListenerCount);
+}
+
+void FGameEventManager::CleanupForWorld(const UWorld* World)
+{
+	if (!World)
+	{
+		return;
+	}
+
+	FScopeLock Lock(&CriticalSection);
+
+	int32 RemovedListeners = 0;
+	int32 UnpinnedEvents = 0;
+
+	for (auto It = EventMap.CreateIterator(); It; ++It)
+	{
+		FEventContext& EventCtx = It.Value();
+
+		for (int32 i = EventCtx.Listeners.Num() - 1; i >= 0; --i)
+		{
+			const FListenerContext& Listener = EventCtx.Listeners[i];
+			UObject* ReceiverObj = Listener.Receiver.Get();
+			if (!ReceiverObj || ReceiverObj->GetWorld() == World)
+			{
+				if (Listener.LambdaFunction != nullptr && !Listener.FunctionName.IsEmpty())
+				{
+					LambdaListenerMap.Remove(Listener.FunctionName);
+				}
+				RemoveReceiverEntryLocked(Listener.ReceiverKey, It.Key(), Listener);
+				EventCtx.Listeners.RemoveAt(i);
+				RemovedListeners++;
+			}
+		}
+
+		// 切关时释放归属该旧关卡的粘性事件，防止旧关卡 Actor 被 FGCObject 钉死造成 GC 泄漏
+		if (EventCtx.bPinned && EventCtx.PinnedWorld.Get() == World)
+		{
+			EventCtx.bPinned = false;
+			EventCtx.PinnedPayload.Reset();
+			EventCtx.PinnedWorld.Reset();
+			EventCtx.PropertyContexts.Empty();
+			UnpinnedEvents++;
+		}
+
+		if (EventCtx.Listeners.Num() == 0 && !EventCtx.bPinned)
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	for (auto RcvIt = ReceiverMap.CreateIterator(); RcvIt; ++RcvIt)
+	{
+		UObject* Obj = RcvIt.Key().ResolveObjectPtr();
+		if (!Obj || Obj->GetWorld() == World || RcvIt.Value().Num() == 0)
+		{
+			RcvIt.RemoveCurrent();
+		}
+	}
+
+	if (RemovedListeners > 0 || UnpinnedEvents > 0)
+	{
+		GES_LOG_DISPLAY(TEXT("CleanupForWorld[%s] - removed %d listeners, unpinned %d level-scoped events"),
+		                *World->GetName(), RemovedListeners, UnpinnedEvents);
+	}
+}
+
+void FGameEventManager::PurgeStaleReceivers()
+{
+	FScopeLock Lock(&CriticalSection);
+
+	for (auto RcvIt = ReceiverMap.CreateIterator(); RcvIt; ++RcvIt)
+	{
+		if (!RcvIt.Key().ResolveObjectPtr() || RcvIt.Value().Num() == 0)
+		{
+			RcvIt.RemoveCurrent();
+		}
+	}
+
+	for (auto It = EventMap.CreateIterator(); It; ++It)
+	{
+		FEventContext& EventCtx = It.Value();
+		for (int32 i = EventCtx.Listeners.Num() - 1; i >= 0; --i)
+		{
+			if (!EventCtx.Listeners[i].Receiver.IsValid())
+			{
+				const FListenerContext& Stale = EventCtx.Listeners[i];
+				if (Stale.LambdaFunction != nullptr && !Stale.FunctionName.IsEmpty())
+				{
+					LambdaListenerMap.Remove(Stale.FunctionName);
+				}
+				EventCtx.Listeners.RemoveAt(i);
+			}
+		}
+
+		if (EventCtx.Listeners.Num() == 0 && !EventCtx.bPinned)
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
+int32 FGameEventManager::GetReceiverMapCount() const
+{
+	FScopeLock Lock(&CriticalSection);
+	return ReceiverMap.Num();
+}
+
+void FGameEventManager::RemoveReceiverEntryLocked(const FObjectKey& ReceiverKey, const FEventId& EventId, const FListenerContext& Listener)
+{
+	if (ReceiverKey == FObjectKey())
+	{
+		return;
+	}
+
+	if (TArray<FListener>* Contexts = ReceiverMap.Find(ReceiverKey))
+	{
+		// 若接收者对象本身已失效，整条 ReceiverKey 均可直接移除
+		if (!ReceiverKey.ResolveObjectPtr())
+		{
+			ReceiverMap.Remove(ReceiverKey);
+			return;
+		}
+
+		for (int32 j = Contexts->Num() - 1; j >= 0; --j)
+		{
+			const FListener& Context = (*Contexts)[j];
+			if (Context.EventId == EventId && Context.Listener == Listener)
+			{
+				Contexts->RemoveAt(j);
+				break;
+			}
+		}
+
+		if (Contexts->Num() == 0)
+		{
+			ReceiverMap.Remove(ReceiverKey);
+		}
+	}
 }
 
 void FGameEventManager::AddReferencedObjects(FReferenceCollector& Collector)
@@ -193,6 +363,12 @@ bool FGameEventManager::IsParameterCompatible(const FProperty* ExpectedParam, co
 			}
 		}
 	}
+	else if ((CastField<FFloatProperty>(ExpectedParam) && CastField<FDoubleProperty>(ProvidedParam)) ||
+	         (CastField<FDoubleProperty>(ExpectedParam) && CastField<FFloatProperty>(ProvidedParam)))
+	{
+		// UE5 蓝图浮点引脚默认为 double，允许 C++ float 与蓝图 double 在 FunctionName 路径双向互通
+		return true;
+	}
 
 	if (ExpectedParam->GetClass() == ProvidedParam->GetClass())
 	{
@@ -239,6 +415,7 @@ void FGameEventManager::RemoveListenerFromEvent(const FEventId& EventId, const F
 			{
 				LambdaListenerMap.Remove(CurrentListener.FunctionName);
 			}
+			RemoveReceiverEntryLocked(CurrentListener.ReceiverKey, EventId, CurrentListener);
 			TargetEvent->Listeners.RemoveAt(i);
 			continue;
 		}
@@ -335,14 +512,14 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 			return;
 		}
 
+		NewListener.ReceiverKey = FObjectKey(NewListener.Receiver.Get());
 		TargetEvent.Listeners.Add(NewListener);
 
 		FListener ListenerRecord;
 		ListenerRecord.EventId = EventId;
 		ListenerRecord.Listener = NewListener;
 
-		const FObjectKey ReceiverKey(NewListener.Receiver.Get());
-		ReceiverMap.FindOrAdd(ReceiverKey).Add(ListenerRecord);
+		ReceiverMap.FindOrAdd(NewListener.ReceiverKey).Add(ListenerRecord);
 
 		if (NewListener.IsBoundToLambda() && !NewListener.FunctionName.IsEmpty())
 		{
@@ -390,6 +567,20 @@ void FGameEventManager::AddListenerFunction(const FEventId& EventId, UObject* Re
 	if (Listener.LinkFunction())
 	{
 		AddListener(EventId, Listener);
+#if WITH_EDITOR
+		if (const UFunction* LinkedFunc = Listener.Function.Get())
+		{
+			TArray<FProperty*> FuncParams;
+			GetFunctionParameters(LinkedFunc, FuncParams);
+			TArray<const FProperty*> ConstParams;
+			ConstParams.Reserve(FuncParams.Num());
+			for (FProperty* Prop : FuncParams)
+			{
+				ConstParams.Add(Prop);
+			}
+			NotifyNativeEventSignature(EventId.GetName(), ConstParams);
+		}
+#endif
 	}
 	else
 	{
@@ -427,6 +618,7 @@ void FGameEventManager::RemoveListener(const FEventId& EventId, const FListenerC
 			{
 				LambdaListenerMap.Remove(CurrentListener.FunctionName);
 			}
+			RemoveReceiverEntryLocked(CurrentListener.ReceiverKey, EventId, CurrentListener);
 			TargetEvent->Listeners.RemoveAt(i);
 			InvalidRemovedCount++;
 			GES_LOG_DISPLAY(TEXT("Event[%s] - Cleaning up invalid listener, index: %d"), *EventId.GetName(), i);
@@ -575,7 +767,8 @@ bool FGameEventManager::SendEvent(const FEventContext& EventContext)
 		return false;
 	}
 
-	TArray<FListenerContext> ListenersSnapshot;
+	// 8 个以内监听者走栈上 InlineAllocator，消除热路径每事件堆分配
+	TArray<FListenerContext, TInlineAllocator<8>> ListenersSnapshot;
 	TSharedPtr<FPinnedEventPayload> PinnedSnapshot;
 	bool bHasSpecificTarget = false;
 	FListenerContext SpecificTargetSnapshot;
@@ -602,11 +795,16 @@ bool FGameEventManager::SendEvent(const FEventContext& EventContext)
 		if (EventContext.bPinned)
 		{
 			TargetEvent->PinnedPayload = FPinnedEventPayload::Create(EventContext.PropertyContexts);
+			// 若发送方为关卡内对象（非 GameInstance），记录其所属 UWorld 以便切关时自动解钉防泄漏
+			TargetEvent->PinnedWorld = (EventContext.WorldContext && !EventContext.WorldContext->IsA<UGameInstance>())
+				? EventContext.WorldContext->GetWorld()
+				: nullptr;
 			PinnedSnapshot = TargetEvent->PinnedPayload;
 		}
 		else
 		{
 			TargetEvent->PinnedPayload.Reset();
+			TargetEvent->PinnedWorld.Reset();
 		}
 
 		if (EventContext.SpecificTarget && EventContext.SpecificTarget->IsValid())
@@ -615,22 +813,23 @@ bool FGameEventManager::SendEvent(const FEventContext& EventContext)
 			SpecificTargetSnapshot = *EventContext.SpecificTarget;
 		}
 
-		// Snapshot valid listeners and prune stale/destroyed ones while locked
+		// Snapshot valid listeners and prune stale/destroyed ones while locked (including ReceiverMap)
 		ListenersSnapshot.Reserve(TargetEvent->Listeners.Num());
 		for (int32 i = TargetEvent->Listeners.Num() - 1; i >= 0; --i)
 		{
 			if (!TargetEvent->Listeners[i].Receiver.IsValid())
 			{
-				const FListenerContext& Stale = TargetEvent->Listeners[i];
+				const FListenerContext Stale = TargetEvent->Listeners[i];
 				if (Stale.LambdaFunction != nullptr && !Stale.FunctionName.IsEmpty())
 				{
 					LambdaListenerMap.Remove(Stale.FunctionName);
 				}
+				RemoveReceiverEntryLocked(Stale.ReceiverKey, EventContext.EventId, Stale);
 				TargetEvent->Listeners.RemoveAt(i);
 			}
 		}
 
-		ListenersSnapshot = TargetEvent->Listeners;
+		ListenersSnapshot.Append(TargetEvent->Listeners);
 
 		if (TargetEvent->Listeners.Num() == 0)
 		{
@@ -738,8 +937,7 @@ void FGameEventManager::SendEventInternal(const FListenerContext* Listener)
 	}
 	else if (Listener->LambdaFunction)
 	{
-		FPropertyContext EmptyProperty;
-		Listener->LambdaFunction(EmptyProperty);
+		Listener->LambdaFunction(TArray<FPropertyContext>());
 	}
 	else if (Listener->PropertyDelegate.IsBound())
 	{
@@ -765,15 +963,7 @@ void FGameEventManager::SendPropertyEvent(const FListenerContext* Listener, cons
 
 	if (Listener->LambdaFunction)
 	{
-		FPropertyContext ParamProperty;
-
-		if (PropertyContexts.Num() > 0)
-		{
-			ParamProperty.Property = nullptr;
-			ParamProperty.PropertyPtr = const_cast<void*>(static_cast<const void*>(&PropertyContexts));
-		}
-
-		Listener->LambdaFunction(ParamProperty);
+		Listener->LambdaFunction(PropertyContexts);
 		GES_LOG_DISPLAY(TEXT("Event[%s] -Triggered successfully -> %s"), *EventKey, *Listener->ToString());
 		return;
 	}
@@ -805,7 +995,10 @@ void FGameEventManager::SendFunctionEvent(const FListenerContext* Listener, cons
 		return;
 	}
 
-	uint8* ParamsBuffer = static_cast<uint8*>(FMemory::Malloc(Func->ParmsSize));
+	// 小参数（<= 256 字节）直接走栈缓冲，消除高频 FunctionName 派发的 Malloc/Free 开销
+	alignas(16) uint8 StackParamsBuffer[256];
+	const bool bUseHeap = Func->ParmsSize > sizeof(StackParamsBuffer);
+	uint8* ParamsBuffer = bUseHeap ? static_cast<uint8*>(FMemory::Malloc(Func->ParmsSize, 16)) : StackParamsBuffer;
 	FMemory::Memzero(ParamsBuffer, Func->ParmsSize);
 
 	// Initialize all function parameters (including out/return parms) properly before use
@@ -825,7 +1018,10 @@ void FGameEventManager::SendFunctionEvent(const FListenerContext* Listener, cons
 	{
 		PropIt->DestroyValue_InContainer(ParamsBuffer);
 	}
-	FMemory::Free(ParamsBuffer);
+	if (bUseHeap)
+	{
+		FMemory::Free(ParamsBuffer);
+	}
 }
 
 void FGameEventManager::ProcessFunctionParameters(const TArray<FProperty*>& Params, const TArray<FPropertyContext>& PropertyContexts, uint8* ParamsBuffer, const FString& FunctionName)
@@ -993,6 +1189,10 @@ void FGameEventManager::HandleCompatiblePropertyTypes(FProperty* DestProperty, c
 	{
 		CopyEnumToByteProperty(DestProperty, EnumProp, PropertyContext.PropertyPtr, ParamsBuffer);
 	}
+	else if (CastField<FFloatProperty>(PropertyContext.Property.Get()) || CastField<FDoubleProperty>(PropertyContext.Property.Get()))
+	{
+		CopyFloatDoubleProperty(DestProperty, PropertyContext.Property.Get(), PropertyContext.PropertyPtr, ParamsBuffer);
+	}
 }
 
 void FGameEventManager::CopyStructProperty(FProperty* DestProperty, const FStructProperty* StructProp, const void* SrcPtr, uint8* ParamsBuffer)
@@ -1043,6 +1243,25 @@ void FGameEventManager::CopyEnumToByteProperty(FProperty* DestProperty, const FE
 		}
 	}
 }
+
+void FGameEventManager::CopyFloatDoubleProperty(FProperty* DestProperty, const FProperty* SrcProp, const void* SrcPtr, uint8* ParamsBuffer)
+{
+	void* DestPtr = ParamsBuffer + DestProperty->GetOffset_ForUFunction();
+	if (const FFloatProperty* SrcFloat = CastField<FFloatProperty>(SrcProp))
+	{
+		if (const FDoubleProperty* DestDouble = CastField<FDoubleProperty>(DestProperty))
+		{
+			DestDouble->SetPropertyValue(DestPtr, static_cast<double>(SrcFloat->GetPropertyValue(SrcPtr)));
+		}
+	}
+	else if (const FDoubleProperty* SrcDouble = CastField<FDoubleProperty>(SrcProp))
+	{
+		if (const FFloatProperty* DestFloat = CastField<FFloatProperty>(DestProperty))
+		{
+			DestFloat->SetPropertyValue(DestPtr, static_cast<float>(SrcDouble->GetPropertyValue(SrcPtr)));
+		}
+	}
+}
 #pragma endregion "Send"
 
 #pragma region "Other Event"
@@ -1074,6 +1293,7 @@ void FGameEventManager::UnpinEvent(const FEventId& EventId)
 		{
 			TargetEvent->bPinned = false;
 			TargetEvent->PinnedPayload.Reset();
+			TargetEvent->PinnedWorld.Reset();
 
 			for (FPropertyContext& Context : TargetEvent->PropertyContexts)
 			{
@@ -1127,6 +1347,7 @@ int32 FGameEventManager::RemoveListenersForReceiverInternal(const UObject* Recei
 						{
 							LambdaListenerMap.Remove(CurrentListener.FunctionName);
 						}
+						RemoveReceiverEntryLocked(CurrentListener.ReceiverKey, EventId, CurrentListener);
 						TargetEvent->Listeners.RemoveAt(i);
 						InvalidRemovedCount++;
 						EventsToCheck.Add(EventId);
