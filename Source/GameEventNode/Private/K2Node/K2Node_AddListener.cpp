@@ -53,8 +53,6 @@ namespace
 
 void UK2Node_AddListener::AllocateDefaultPins()
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::AllocateDefaultPins();
 
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
@@ -112,8 +110,6 @@ FText UK2Node_AddListener::GetKeywords() const
 
 void UK2Node_AddListener::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>& OldPins)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	AllocateDefaultPins();
 
 	for (UEdGraphPin* OldPin : OldPins)
@@ -134,8 +130,6 @@ void UK2Node_AddListener::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*
 
 void UK2Node_AddListener::PostReconstructNode()
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PostReconstructNode();
 
 	UpdateEventSignature();
@@ -143,8 +137,6 @@ void UK2Node_AddListener::PostReconstructNode()
 
 void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::ExpandNode(CompilerContext, SourceGraph);
 
 	static const FName WorldContextObjectParamName(TEXT("WorldContextObject"));
@@ -243,8 +235,6 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 
 void UK2Node_AddListener::PinConnectionListChanged(UEdGraphPin* Pin)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PinConnectionListChanged(Pin);
 
 	if (!Pin || !IsValid(this))
@@ -264,8 +254,6 @@ void UK2Node_AddListener::PinConnectionListChanged(UEdGraphPin* Pin)
 
 void UK2Node_AddListener::PinDefaultValueChanged(UEdGraphPin* Pin)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PinDefaultValueChanged(Pin);
 
 	if (!Pin)
@@ -288,8 +276,6 @@ void UK2Node_AddListener::PinDefaultValueChanged(UEdGraphPin* Pin)
 
 void UK2Node_AddListener::PinTypeChanged(UEdGraphPin* Pin)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	Super::PinTypeChanged(Pin);
 
 	if (!Pin)
@@ -540,8 +526,6 @@ bool UK2Node_AddListener::CheckUpdatePinCondition(const UEdGraphPin* Pin) const
 
 void UK2Node_AddListener::UpdatePinVisibility()
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	const bool bIsDelegate = UGameEventNodeUtils::IsDelegateMode(GetBindTypePin());
 	UEdGraphPin* FunctionNamePin = GetFunctionNamePin();
 	UEdGraphPin* DelegatePin = GetDelegatePin();
@@ -588,7 +572,6 @@ void UK2Node_AddListener::UpdateEventSignature() const
 		else
 		{
 			UnregisterEventSignature();
-			UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		}
 
 		UpdateCustomEventSignatureFromDataType();
@@ -613,13 +596,10 @@ void UK2Node_AddListener::UnregisterEventSignature() const
 
 bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	const FString EventName = GetCurrentEventName();
 	if (EventName.IsEmpty())
 	{
 		UnregisterEventSignature();
-		UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		return false;
 	}
 
@@ -627,21 +607,16 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 	if (!FunctionNamePin || FunctionNamePin->GetDefaultAsString().IsEmpty())
 	{
 		UnregisterEventSignature();
-		UE_LOG_GAS_WARNING(TEXT("Function name is empty, skipping type analysis"));
 		return false;
 	}
 
 	const FString FunctionName = FunctionNamePin->GetDefaultAsString();
-	UE_LOG_GAS_EDITOR(TEXT("Analyzing function '%s' for event '%s'"), *FunctionName, *EventName);
-
 	UClass* TargetClass = ResolveTargetClassForFunction();
 	if (!TargetClass)
 	{
 		UE_LOG_GAS_WARNING(TEXT("Event[%s] - Unable to resolve target class for function '%s'"), *EventName, *FunctionName);
 		return false;
 	}
-
-	UE_LOG_GAS_EDITOR(TEXT("Final target class: %s, looking for function: %s"), *TargetClass->GetName(), *FunctionName);
 
 	return FGameEventTypeManager::Get()->AnalyzeAndRegisterNodeFunctionType(GetUniqueID(), EventName, TargetClass, FunctionName, GetOwnerBlueprintAssetKey());
 }
@@ -651,7 +626,6 @@ bool UK2Node_AddListener::CheckFunctionParamCount() const
 	const FString EventName = GetCurrentEventName();
 	if (EventName.IsEmpty())
 	{
-		UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		return false;
 	}
 
@@ -667,8 +641,6 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 	{
 		return;
 	}
-
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 
 	if (GEditor && UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
 	{
@@ -751,26 +723,17 @@ void UK2Node_AddListener::UpdateCustomEventSignatureFromDataType() const
 
 void UK2Node_AddListener::HandleDelegateExpansion(const UK2Node_CallFunction* CallFuncNode, FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	if (!CallFuncNode || !SourceGraph)
 	{
-		UE_LOG_GAS_WARNING(TEXT("HandleDelegateExpansion - CallFuncNode or SourceGraph is null"));
 		return;
 	}
 
 	static const FName PropertyDelegateParamName(TEXT("PropertyDelegate"));
 	UEdGraphPin* DelegateParam = CallFuncNode->FindPinChecked(PropertyDelegateParamName);
-	if (!DelegateParam)
-	{
-		UE_LOG_GAS_WARNING(TEXT("HandleDelegateExpansion - DelegateParam is null"));
-		return;
-	}
 
 	const UEdGraphPin* DelegatePin = GetDelegatePin();
 	if (!DelegatePin || DelegatePin->LinkedTo.Num() == 0)
 	{
-		UE_LOG_GAS_WARNING(TEXT("HandleDelegateExpansion - DelegatePin is null or not connected"));
 		return;
 	}
 
@@ -804,8 +767,6 @@ void UK2Node_AddListener::HandleDelegateExpansion(const UK2Node_CallFunction* Ca
 
 void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph, const UK2Node_CustomEvent* WrapperEventNode)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	const UEdGraphPin* DelegatePin = GetDelegatePin();
 	if (!DelegatePin || DelegatePin->LinkedTo.Num() == 0)
 	{
@@ -901,8 +862,6 @@ void UK2Node_AddListener::CreateDataConversionNodes(FKismetCompilerContext& Comp
 
 void UK2Node_AddListener::AddDataTypePinAtIndex(const int32 Index)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
-
 	const int32 CurrentCount = GetDataTypePinCount();
 	const int32 TargetIndex = Index < 0 ? CurrentCount : FMath::Clamp(Index, 0, CurrentCount);
 
@@ -919,7 +878,6 @@ void UK2Node_AddListener::AddDataTypePinAtIndex(const int32 Index)
 
 void UK2Node_AddListener::RemoveDataTypePinAtIndex(const int32 Index)
 {
-	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
 	TArray<UEdGraphPin*> DataTypePins = GetAllDataTypePins();
 	if (DataTypePins.Num() > 0 && Index < DataTypePins.Num())
 	{

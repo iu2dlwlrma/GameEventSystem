@@ -339,7 +339,7 @@ void UGESTestRunner::RunCppCoreSuite()
 		FListenerContext FuncCtx;
 		FuncCtx.Receiver = Recv;
 		FuncCtx.FunctionName = TEXT("OnNoParam");
-		if (!FuncCtx.LinkFunction() || !FuncCtx.IsValid() || FuncCtx.GetListenerKind() != 0 || FuncCtx.GetCanonicalIdentifier() != TEXT("OnNoParam"))
+		if (!FuncCtx.LinkFunction() || !FuncCtx.IsValid() || FuncCtx.GetListenerKind() != EGameEventListenerKind::Function || FuncCtx.GetCanonicalIdentifier() != TEXT("OnNoParam"))
 		{
 			return FailCase(OutDetail, TEXT("UFunction 类型 FListenerContext 链接或标识异常"));
 		}
@@ -347,7 +347,7 @@ void UGESTestRunner::RunCppCoreSuite()
 		FListenerContext DelCtx;
 		DelCtx.Receiver = Recv;
 		DelCtx.PropertyDelegate.BindUFunction(Recv, TEXT("OnPropertyDelegate"));
-		if (!DelCtx.IsBoundToDelegate() || DelCtx.GetListenerKind() != 2)
+		if (!DelCtx.IsBoundToDelegate() || DelCtx.GetListenerKind() != EGameEventListenerKind::Delegate)
 		{
 			return FailCase(OutDetail, TEXT("Delegate 类型 FListenerContext 判定异常"));
 		}
