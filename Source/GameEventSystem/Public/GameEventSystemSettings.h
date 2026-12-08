@@ -13,6 +13,7 @@ public:
 	UGameEventSystemSettings();
 
 	//~ Begin UDeveloperSettings Interface
+#if WITH_EDITOR
 	virtual FText GetSectionText() const override;
 	virtual FText GetSectionDescription() const override;
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
