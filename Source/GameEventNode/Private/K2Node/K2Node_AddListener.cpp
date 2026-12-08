@@ -164,6 +164,32 @@ void UK2Node_AddListener::ExpandNode(FKismetCompilerContext& CompilerContext, UE
 
 	const bool bIsDelegate = UGameEventNodeUtils::IsDelegateMode(GetBindTypePin());
 
+	// 跨蓝图签名一致性强校验：无论 Delegate 还是 FunctionName 模式，发现其他蓝图（含磁盘未打开资产）签名冲突时直接编译报错并列出冲突蓝图路径
+	{
+		FString LocalEventName;
+		FEventTypeInfo LocalTypeInfo;
+		if (ExtractEventSignature(LocalEventName, LocalTypeInfo) && !LocalEventName.IsEmpty())
+		{
+			TArray<FEventSignatureConflict> Conflicts;
+			if (FGameEventTypeManager::Get()->FindEventSignatureConflicts(
+				    LocalEventName, LocalTypeInfo, Conflicts, GetUniqueID(), GetOwnerBlueprintAssetKey()))
+			{
+				TArray<FString> ConflictDetails;
+				ConflictDetails.Reserve(Conflicts.Num());
+				for (const FEventSignatureConflict& Conflict : Conflicts)
+				{
+					ConflictDetails.Add(FString::Printf(TEXT("%s (%s)"), *Conflict.SourcePath, *Conflict.TypeInfo.ToString()));
+				}
+				const FString ConflictErrorText = FString::Printf(
+					TEXT("GameEvent[%s] signature conflict! Current node is [%s], but conflicts with: %s. Please align all listener Blueprints! @@"),
+					*LocalEventName, *LocalTypeInfo.ToString(), *FString::Join(ConflictDetails, TEXT(", ")));
+				CompilerContext.MessageLog.Error(*ConflictErrorText, this);
+				BreakAllNodeLinks();
+				return;
+			}
+		}
+	}
+
 	FName CallFuncName;
 	UK2Node_CallFunction* CallFuncNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
 
@@ -282,6 +308,18 @@ void UK2Node_AddListener::PinTypeChanged(UEdGraphPin* Pin)
 	}
 }
 
+void UK2Node_AddListener::DestroyNode()
+{
+	UnregisterEventSignature();
+	Super::DestroyNode();
+}
+
+void UK2Node_AddListener::BeginDestroy()
+{
+	UnregisterEventSignature();
+	Super::BeginDestroy();
+}
+
 void UK2Node_AddListener::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
 	Super::GetNodeContextMenuActions(Menu, Context);
@@ -326,7 +364,87 @@ void UK2Node_AddListener::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeC
 				FExecuteAction::CreateUObject(const_cast<UK2Node_AddListener*>(this), &UK2Node_AddListener::RemoveDataTypePinAtIndex, -1)
 			);
 		}
+		Section.AddMenuEntry(
+			TEXT("SyncSignatureFromEvent"),
+			NSLOCTEXT("GameEventNode", "SyncSignatureFromEvent", "Sync Signature from Event Cache"),
+			NSLOCTEXT("GameEventNode", "SyncSignatureFromEventTooltip", "Synchronizes Data Type pins to match the registered signature for this event"),
+			FSlateIcon(),
+			FExecuteAction::CreateLambda([WeakThis = TWeakObjectPtr<UK2Node_AddListener>(const_cast<UK2Node_AddListener*>(this))]()
+			{
+				if (UK2Node_AddListener* Self = WeakThis.Get(); Self && IsValid(Self))
+				{
+					Self->SyncDataTypePinsFromRegisteredEvent();
+				}
+			})
+		);
 	}
+}
+
+bool UK2Node_AddListener::SyncDataTypePinsFromRegisteredEvent()
+{
+	if (!UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
+	{
+		return false;
+	}
+
+	const FString EventName = GetCurrentEventName();
+	if (EventName.IsEmpty())
+	{
+		return false;
+	}
+
+	FEventTypeInfo TargetTypeInfo;
+	if (!FGameEventTypeManager::Get()->GetEventTypeInfo(EventName, TargetTypeInfo))
+	{
+		return false;
+	}
+
+	const TArray<UEdGraphPin*> ExistingDataPins = GetAllDataTypePins();
+	for (UEdGraphPin* OldPin : ExistingDataPins)
+	{
+		if (OldPin)
+		{
+			Pins.Remove(OldPin);
+			DestroyPin(OldPin);
+		}
+	}
+
+	const int32 ParamCount = FMath::Min(TargetTypeInfo.GetParameterCount(), GlobalConfig.MaxParameterNum);
+	for (int32 i = 0; i < ParamCount; ++i)
+	{
+		if (const FEventParameterInfo* ParamInfo = TargetTypeInfo.GetParameterInfo(i))
+		{
+			const FName PinName = UGameEventNodeUtils::GetMultiParameterPinName(FK2Node_AddListenerPinName::DataTypePinName, i);
+			UEdGraphPin* NewPin = CreatePin(EGPD_Input, ParamInfo->PinCategory, PinName);
+			NewPin->PinType.PinCategory = ParamInfo->PinCategory;
+			NewPin->PinType.PinSubCategory = ParamInfo->PinSubCategory;
+			NewPin->PinType.PinSubCategoryObject = UGameEventNodeUtils::CanonicalizeSubCategoryObject(ParamInfo->PinSubCategoryObject.Get());
+			NewPin->PinType.PinValueType = ParamInfo->PinValueType;
+			if (ParamInfo->IsMap())
+			{
+				NewPin->PinType.PinValueType.TerminalSubCategoryObject =
+					UGameEventNodeUtils::CanonicalizeSubCategoryObject(ParamInfo->PinValueType.TerminalSubCategoryObject.Get());
+			}
+			NewPin->PinType.ContainerType = ParamInfo->ContainerType;
+			NewPin->bNotConnectable = true;
+		}
+	}
+
+	UpdateEventSignature();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+FName UK2Node_AddListener::GetOwnerBlueprintAssetKey() const
+{
+	if (const UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(this))
+	{
+		return FName(*FSoftObjectPath(Blueprint).ToString());
+	}
+	return NAME_None;
 }
 
 #pragma endregion Overrides
@@ -390,6 +508,7 @@ bool UK2Node_AddListener::ExtractEventSignature(FString& OutEventName, FEventTyp
 				OutTypeInfo.Parameters.Add(FEventParameterInfo(DataTypePin->PinType));
 			}
 		}
+		FGameEventTypeManager::NormalizeEventTypeInfo(OutTypeInfo);
 		return true;
 	}
 
@@ -453,16 +572,22 @@ void UK2Node_AddListener::UpdatePinVisibility()
 
 void UK2Node_AddListener::UpdateEventSignature() const
 {
+	if (IsTemplate() || HasAnyFlags(RF_ClassDefaultObject))
+	{
+		return;
+	}
+
 	if (UGameEventNodeUtils::IsDelegateMode(GetBindTypePin()))
 	{
 		FString EventName;
 		FEventTypeInfo TypeInfo;
 		if (ExtractEventSignature(EventName, TypeInfo))
 		{
-			FGameEventTypeManager::Get()->RegisterEventType(EventName, TypeInfo);
+			FGameEventTypeManager::Get()->RegisterNodeEventType(GetUniqueID(), EventName, TypeInfo, GetOwnerBlueprintAssetKey());
 		}
 		else
 		{
+			UnregisterEventSignature();
 			UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		}
 
@@ -473,6 +598,19 @@ void UK2Node_AddListener::UpdateEventSignature() const
 	AnalyzeFunctionAndRegisterEventType();
 }
 
+void UK2Node_AddListener::UnregisterEventSignature() const
+{
+	if (IsTemplate() || HasAnyFlags(RF_ClassDefaultObject))
+	{
+		return;
+	}
+
+	if (FGameEventTypeManager* Manager = FGameEventTypeManager::TryGet())
+	{
+		Manager->UnregisterNodeEventType(GetUniqueID());
+	}
+}
+
 bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 {
 	GAME_SCOPED_TRACK_LOG_AUTO_BLUEPRINT_NAME()
@@ -480,6 +618,7 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 	const FString EventName = GetCurrentEventName();
 	if (EventName.IsEmpty())
 	{
+		UnregisterEventSignature();
 		UE_LOG_GAS_WARNING(TEXT("Event name is empty, skipping type analysis"));
 		return false;
 	}
@@ -487,6 +626,7 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 	const UEdGraphPin* FunctionNamePin = GetFunctionNamePin();
 	if (!FunctionNamePin || FunctionNamePin->GetDefaultAsString().IsEmpty())
 	{
+		UnregisterEventSignature();
 		UE_LOG_GAS_WARNING(TEXT("Function name is empty, skipping type analysis"));
 		return false;
 	}
@@ -503,7 +643,7 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 
 	UE_LOG_GAS_EDITOR(TEXT("Final target class: %s, looking for function: %s"), *TargetClass->GetName(), *FunctionName);
 
-	return FGameEventTypeManager::Get()->AnalyzeAndRegisterFunctionType(EventName, TargetClass, FunctionName);
+	return FGameEventTypeManager::Get()->AnalyzeAndRegisterNodeFunctionType(GetUniqueID(), EventName, TargetClass, FunctionName, GetOwnerBlueprintAssetKey());
 }
 
 bool UK2Node_AddListener::CheckFunctionParamCount() const

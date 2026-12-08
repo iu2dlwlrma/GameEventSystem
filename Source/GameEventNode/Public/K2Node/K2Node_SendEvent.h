@@ -28,7 +28,7 @@ protected:
 
 private:
 	void SafeRemovePin(UEdGraphPin* PinToRemove);
-	UEdGraphPin* CreateParamDataPinAtIndex(const int32 Index, const FName PinCategory);
+	UEdGraphPin* CreateParamDataPinAtIndex(const int32 Index, const FName PinCategory, const int32 InsertPinIndex = INDEX_NONE);
 	TArray<UEdGraphPin*> GetAllParamDataPins() const;
 	UEdGraphPin* GetParamDataPinByIndex(const int32 Index) const;
 	bool CheckParamDataPinsTypeMatch() const;
@@ -39,4 +39,5 @@ private:
 #pragma endregion
 
 	FString BoundEventName;
+	bool bPendingDeferredRefresh = false;
 };

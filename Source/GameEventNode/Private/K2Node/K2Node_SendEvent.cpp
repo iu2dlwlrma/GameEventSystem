@@ -8,6 +8,7 @@
 #include "GameEventTypeManager.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Engine/Engine.h"
+#include "Editor.h"
 #include "TimerManager.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_EnumLiteral.h"
@@ -191,6 +192,28 @@ void UK2Node_SendEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEdG
 		CompilerContext.MessageLog.Error(*NSLOCTEXT("GameEventNode", "InvalidPins", "Invalid pins in @@").ToString(), this);
 		return;
 	}
+
+	// 若多个监听蓝图对同一事件声明了互相矛盾的参数签名，禁止 SendEvent 静默择一编译，直接报编译错误并列出所有冲突蓝图
+	{
+		const FString CurrentEventName = GetCurrentEventName();
+		TArray<FEventSignatureConflict> ConflictingSources;
+		if (!CurrentEventName.IsEmpty() && FGameEventTypeManager::Get()->HasAnyEventSignatureConflict(CurrentEventName, ConflictingSources))
+		{
+			TArray<FString> SourceDetails;
+			SourceDetails.Reserve(ConflictingSources.Num());
+			for (const FEventSignatureConflict& Source : ConflictingSources)
+			{
+				SourceDetails.Add(FString::Printf(TEXT("%s (%s)"), *Source.SourcePath, *Source.TypeInfo.ToString()));
+			}
+			const FString ConflictErrorText = FString::Printf(
+				TEXT("GameEvent[%s] has conflicting listener signatures across Blueprints: %s. Please unify listener signatures before compiling SendEvent! @@"),
+				*CurrentEventName, *FString::Join(SourceDetails, TEXT(", ")));
+			CompilerContext.MessageLog.Error(*ConflictErrorText, this);
+			BreakAllNodeLinks();
+			return;
+		}
+	}
+
 	if (!CheckParamDataPinsTypeMatch())
 	{
 		CompilerContext.MessageLog.Error(*NSLOCTEXT("GameEventNode", "ParamDataMatch", "Type mismatch, please refresh the node! @@").ToString(), this);
@@ -382,8 +405,27 @@ void UK2Node_SendEvent::UnbindEventTypeNotification()
 
 void UK2Node_SendEvent::RefreshPinTypes()
 {
-	if (UE::GetIsEditorLoadingPackage() || !GIsEditor || IsTemplate() || HasAnyFlags(RF_ClassDefaultObject))
+	if (!GIsEditor || IsTemplate() || HasAnyFlags(RF_ClassDefaultObject))
 	{
+		return;
+	}
+
+	// 资产加载期间直接修改 Pin 可能干扰反序列化，延后到下一帧待包加载完毕后同步最新跨蓝图签名
+	if (UE::GetIsEditorLoadingPackage())
+	{
+		if (GEditor && !IsRunningCommandlet() && !bPendingDeferredRefresh)
+		{
+			bPendingDeferredRefresh = true;
+			TWeakObjectPtr<UK2Node_SendEvent> WeakThis(this);
+			GEditor->GetTimerManager()->SetTimerForNextTick([WeakThis]()
+			{
+				if (UK2Node_SendEvent* Self = WeakThis.Get(); Self && IsValid(Self))
+				{
+					Self->bPendingDeferredRefresh = false;
+					Self->RefreshPinTypes();
+				}
+			});
+		}
 		return;
 	}
 
@@ -455,18 +497,23 @@ void UK2Node_SendEvent::RefreshPinTypes()
 
 			UEdGraphPin* CurrentPin = i < CurrentParamDataPins.Num() ? CurrentParamDataPins[i] : nullptr;
 
+			UObject* CurrentSubObj = CurrentPin ? UGameEventNodeUtils::CanonicalizeSubCategoryObject(CurrentPin->PinType.PinSubCategoryObject.Get()) : nullptr;
+			UObject* ExpectedSubObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(ParamInfo->PinSubCategoryObject.Get());
+
 			bool bIsCompatible = CurrentPin &&
 			                     CurrentPin->PinType.PinCategory == ParamInfo->PinCategory &&
 			                     CurrentPin->PinType.PinSubCategory == ParamInfo->PinSubCategory &&
-			                     CurrentPin->PinType.PinSubCategoryObject == ParamInfo->PinSubCategoryObject.Get() &&
+			                     CurrentSubObj == ExpectedSubObj &&
 			                     CurrentPin->PinType.ContainerType == ParamInfo->ContainerType;
 
 			if (bIsCompatible && ParamInfo->IsMap())
 			{
+				UObject* CurrentValObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(CurrentPin->PinType.PinValueType.TerminalSubCategoryObject.Get());
+				UObject* ExpectedValObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(ParamInfo->PinValueType.TerminalSubCategoryObject.Get());
 				bIsCompatible =
 					CurrentPin->PinType.PinValueType.TerminalCategory == ParamInfo->PinValueType.TerminalCategory &&
 					CurrentPin->PinType.PinValueType.TerminalSubCategory == ParamInfo->PinValueType.TerminalSubCategory &&
-					CurrentPin->PinType.PinValueType.TerminalSubCategoryObject == ParamInfo->PinValueType.TerminalSubCategoryObject;
+					CurrentValObj == ExpectedValObj;
 			}
 
 			if (bIsCompatible)
@@ -474,17 +521,36 @@ void UK2Node_SendEvent::RefreshPinTypes()
 				continue;
 			}
 
+			// 记录原槽位或前一个 ParamData 引脚的下一个位置，避免修改靠前参数类型时打乱 Pins 视觉顺序
+			int32 InsertPinIndex = INDEX_NONE;
 			if (CurrentPin)
 			{
+				InsertPinIndex = Pins.IndexOfByKey(CurrentPin);
 				SafeRemovePin(CurrentPin);
 			}
+			else if (i > 0)
+			{
+				if (const UEdGraphPin* PrevPin = GetParamDataPinByIndex(i - 1))
+				{
+					const int32 PrevIndex = Pins.IndexOfByKey(PrevPin);
+					if (PrevIndex != INDEX_NONE)
+					{
+						InsertPinIndex = PrevIndex + 1;
+					}
+				}
+			}
 
-			if (UEdGraphPin* NewParamDataPin = CreateParamDataPinAtIndex(i, ParamInfo->PinCategory))
+			if (UEdGraphPin* NewParamDataPin = CreateParamDataPinAtIndex(i, ParamInfo->PinCategory, InsertPinIndex))
 			{
 				NewParamDataPin->PinType.PinCategory = ParamInfo->PinCategory;
 				NewParamDataPin->PinType.PinSubCategory = ParamInfo->PinSubCategory;
-				NewParamDataPin->PinType.PinSubCategoryObject = ParamInfo->PinSubCategoryObject;
+				NewParamDataPin->PinType.PinSubCategoryObject = ExpectedSubObj;
 				NewParamDataPin->PinType.PinValueType = ParamInfo->PinValueType;
+				if (ParamInfo->IsMap())
+				{
+					NewParamDataPin->PinType.PinValueType.TerminalSubCategoryObject =
+						UGameEventNodeUtils::CanonicalizeSubCategoryObject(ParamInfo->PinValueType.TerminalSubCategoryObject.Get());
+				}
 				NewParamDataPin->PinType.ContainerType = ParamInfo->ContainerType;
 
 				if (NewParamDataPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object ||
@@ -529,10 +595,15 @@ void UK2Node_SendEvent::SafeRemovePin(UEdGraphPin* PinToRemove)
 	RemovePin(PinToRemove);
 }
 
-UEdGraphPin* UK2Node_SendEvent::CreateParamDataPinAtIndex(const int32 Index, const FName PinCategory)
+UEdGraphPin* UK2Node_SendEvent::CreateParamDataPinAtIndex(const int32 Index, const FName PinCategory, const int32 InsertPinIndex)
 {
 	const FName PinName = UGameEventNodeUtils::GetMultiParameterPinName(FK2Node_SendEventPinName::ParamDataName, Index);
-	UEdGraphPin* Pin = CreatePin(EGPD_Input, PinCategory, PinName);
+	FCreatePinParams PinParams;
+	if (InsertPinIndex != INDEX_NONE)
+	{
+		PinParams.Index = FMath::Clamp(InsertPinIndex, 0, Pins.Num());
+	}
+	UEdGraphPin* Pin = CreatePin(EGPD_Input, PinCategory, PinName, PinParams);
 	if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object)
 	{
 		Pin->bDefaultValueIsIgnored = true;
@@ -593,9 +664,12 @@ bool UK2Node_SendEvent::CheckParamDataPinsTypeMatch() const
 
 		const FEdGraphPinType& PinType = ParamDataPin->PinType;
 
+		UObject* PinSubObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(PinType.PinSubCategoryObject.Get());
+		UObject* ExpectedSubObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(ExpectedParam->PinSubCategoryObject.Get());
+
 		if (PinType.PinCategory != ExpectedParam->PinCategory ||
 		    PinType.PinSubCategory != ExpectedParam->PinSubCategory ||
-		    PinType.PinSubCategoryObject != ExpectedParam->PinSubCategoryObject)
+		    PinSubObj != ExpectedSubObj)
 		{
 			return false;
 		}
@@ -607,9 +681,11 @@ bool UK2Node_SendEvent::CheckParamDataPinsTypeMatch() const
 
 		if (ExpectedParam->IsMap())
 		{
+			UObject* PinValObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(PinType.PinValueType.TerminalSubCategoryObject.Get());
+			UObject* ExpectedValObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(ExpectedParam->PinValueType.TerminalSubCategoryObject.Get());
 			if (PinType.PinValueType.TerminalCategory != ExpectedParam->PinValueType.TerminalCategory ||
 			    PinType.PinValueType.TerminalSubCategory != ExpectedParam->PinValueType.TerminalSubCategory ||
-			    PinType.PinValueType.TerminalSubCategoryObject != ExpectedParam->PinValueType.TerminalSubCategoryObject)
+			    PinValObj != ExpectedValObj)
 			{
 				return false;
 			}

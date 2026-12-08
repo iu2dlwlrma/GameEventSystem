@@ -1,5 +1,7 @@
 #include "GameEventTypeManager.h"
+#include "GameEventManager.h"
 #include "GameEventNodeTypes.h"
+#include "GameEventNodeUtils.h"
 #include "GameEventNodeLog.h"
 #include "K2Node/K2Node_AddListener.h"
 #include "AssetRegistry/AssetData.h"
@@ -12,6 +14,7 @@
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Engine.h"
+#include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
@@ -82,6 +85,33 @@ void FGameEventTypeManager::Initialize()
 			ScanAllBlueprintEventSignatures();
 		}
 	}
+
+	NativeSignatureObservedHandle = FGameEventManager::OnNativeEventSignatureObserved.AddRaw(
+		this, &FGameEventTypeManager::HandleNativeEventSignatureObserved);
+
+	ValidateSignaturesConsoleCmd = IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("GameEvent.ValidateAllSignatures"),
+		TEXT("Scan all GameEvent signatures across Blueprints (open + AssetRegistry) and observed C++ events for conflicts."),
+		FConsoleCommandDelegate::CreateLambda([]()
+		{
+			if (FGameEventTypeManager* Manager = FGameEventTypeManager::TryGet())
+			{
+				TArray<FString> Conflicts;
+				if (Manager->ValidateAllEventSignatures(Conflicts))
+				{
+					UE_LOG(LogGameEventNode, Display, TEXT("[GameEvent.ValidateAllSignatures] PASS - 0 conflicts across all registered events."));
+				}
+				else
+				{
+					UE_LOG(LogGameEventNode, Error, TEXT("[GameEvent.ValidateAllSignatures] FAIL - found %d conflicting events:"), Conflicts.Num());
+					for (const FString& Report : Conflicts)
+					{
+						UE_LOG(LogGameEventNode, Error, TEXT("  %s"), *Report);
+					}
+				}
+			}
+		}),
+		ECVF_Default);
 #endif
 }
 
@@ -94,6 +124,18 @@ void FGameEventTypeManager::Shutdown()
 	bInitialized = false;
 
 #if WITH_EDITOR
+	if (ValidateSignaturesConsoleCmd)
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(ValidateSignaturesConsoleCmd);
+		ValidateSignaturesConsoleCmd = nullptr;
+	}
+
+	if (NativeSignatureObservedHandle.IsValid())
+	{
+		FGameEventManager::OnNativeEventSignatureObserved.Remove(NativeSignatureObservedHandle);
+		NativeSignatureObservedHandle.Reset();
+	}
+
 	if (ExtraTagsDelegateHandle.IsValid())
 	{
 		UObject::FAssetRegistryTag::OnGetExtraObjectTagsWithContext.Remove(ExtraTagsDelegateHandle);
@@ -124,7 +166,10 @@ void FGameEventTypeManager::Shutdown()
 	FScopeLock Lock(&RegistryCriticalSection);
 	EventTypeNotifyGroup.Empty();
 	AssetEventSignatures.Empty();
-	PersistedEventMap.Empty();
+	PersistedEventSources.Empty();
+	NativeEventSignatures.Empty();
+	LiveNodeSignatures.Empty();
+	LiveEventToNodes.Empty();
 	TypeRegistry.ClearAll();
 }
 
@@ -275,6 +320,12 @@ void FGameEventTypeManager::AddTypeInfoFromProperty(FProperty* Property, FEventT
 	EPinContainerType PinContainerType = EPinContainerType::None;
 
 	GetPinTypeFromProperty(Property, PinCategory, PinSubCategory, SubCategoryObject, PinValueType, PinContainerType);
+
+	SubCategoryObject = UGameEventNodeUtils::CanonicalizeSubCategoryObject(SubCategoryObject);
+	if (PinValueType.TerminalSubCategoryObject.IsValid())
+	{
+		PinValueType.TerminalSubCategoryObject = UGameEventNodeUtils::CanonicalizeSubCategoryObject(PinValueType.TerminalSubCategoryObject.Get());
+	}
 
 	OutTypeInfo.Add(PinCategory, PinSubCategory, SubCategoryObject, PinValueType, PinContainerType);
 }
@@ -489,6 +540,26 @@ bool FGameEventTypeManager::DeserializeEventSignaturesFromJson(const FString& Js
 
 #pragma endregion
 
+void FGameEventTypeManager::NormalizeEventTypeInfo(FEventTypeInfo& TypeInfo)
+{
+	for (FEventParameterInfo& Param : TypeInfo.Parameters)
+	{
+		if (Param.PinSubCategoryObject.IsValid())
+		{
+			UObject* CanonicalObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(Param.PinSubCategoryObject.Get());
+			Param.PinSubCategoryObject = CanonicalObj;
+			Param.PinSubCategoryObjectPath = CanonicalObj ? FSoftObjectPath(CanonicalObj) : FSoftObjectPath();
+		}
+
+		if (Param.IsMap() && Param.PinValueType.TerminalSubCategoryObject.IsValid())
+		{
+			UObject* CanonicalValObj = UGameEventNodeUtils::CanonicalizeSubCategoryObject(Param.PinValueType.TerminalSubCategoryObject.Get());
+			Param.PinValueType.TerminalSubCategoryObject = CanonicalValObj;
+			Param.ValueSubCategoryObjectPath = CanonicalValObj ? FSoftObjectPath(CanonicalValObj) : FSoftObjectPath();
+		}
+	}
+}
+
 void FGameEventTypeManager::RegisterEventType(const FString& EventName, const FEventTypeInfo& TypeInfo)
 {
 	if (EventName.IsEmpty())
@@ -496,20 +567,423 @@ void FGameEventTypeManager::RegisterEventType(const FString& EventName, const FE
 		return;
 	}
 
+	FEventTypeInfo NormalizedTypeInfo = TypeInfo;
+	NormalizeEventTypeInfo(NormalizedTypeInfo);
+
 	bool bChanged = true;
 	{
 		FScopeLock Lock(&RegistryCriticalSection);
 		if (const FEventTypeInfo* Existing = TypeRegistry.GetEventTypeInfo(EventName))
 		{
-			bChanged = (*Existing != TypeInfo);
+			bChanged = (*Existing != NormalizedTypeInfo);
 		}
-		TypeRegistry.RegisterEventType(EventName, TypeInfo);
+		TypeRegistry.RegisterEventType(EventName, NormalizedTypeInfo);
 	}
 
 	if (bChanged)
 	{
 		StartEventTypeNotify(EventName);
 	}
+}
+
+void FGameEventTypeManager::RegisterNodeEventType(const int32 NodeUniqueID, const FString& EventName, const FEventTypeInfo& TypeInfo, const FName OwnerAssetKey)
+{
+	if (EventName.IsEmpty())
+	{
+		UnregisterNodeEventType(NodeUniqueID);
+		return;
+	}
+
+	FEventTypeInfo NormalizedTypeInfo = TypeInfo;
+	NormalizeEventTypeInfo(NormalizedTypeInfo);
+
+	TSet<FString> ChangedEvents;
+	{
+		FScopeLock Lock(&RegistryCriticalSection);
+
+		FString PreviousEventName;
+		if (const FLiveNodeSignature* OldEntry = LiveNodeSignatures.Find(NodeUniqueID))
+		{
+			PreviousEventName = OldEntry->EventName;
+		}
+
+		FLiveNodeSignature& Entry = LiveNodeSignatures.FindOrAdd(NodeUniqueID);
+		Entry.EventName = EventName;
+		Entry.OwnerAssetKey = OwnerAssetKey;
+		Entry.TypeInfo = NormalizedTypeInfo;
+
+		// 同步维护事件名 -> 在线节点倒排索引；改名时先从旧事件名集合移除
+		if (!PreviousEventName.IsEmpty() && PreviousEventName != EventName)
+		{
+			if (TSet<int32>* OldNodeSet = LiveEventToNodes.Find(PreviousEventName))
+			{
+				OldNodeSet->Remove(NodeUniqueID);
+				if (OldNodeSet->Num() == 0)
+				{
+					LiveEventToNodes.Remove(PreviousEventName);
+				}
+			}
+
+			if (RefreshLiveEventEntryLocked(PreviousEventName))
+			{
+				ChangedEvents.Add(PreviousEventName);
+			}
+		}
+
+		LiveEventToNodes.FindOrAdd(EventName).Add(NodeUniqueID);
+
+		bool bChanged = true;
+		if (const FEventTypeInfo* Existing = TypeRegistry.GetEventTypeInfo(EventName))
+		{
+			bChanged = (*Existing != NormalizedTypeInfo);
+		}
+		TypeRegistry.RegisterEventType(EventName, NormalizedTypeInfo);
+		if (bChanged)
+		{
+			ChangedEvents.Add(EventName);
+		}
+	}
+
+	for (const FString& ChangedEvent : ChangedEvents)
+	{
+		StartEventTypeNotify(ChangedEvent);
+	}
+}
+
+void FGameEventTypeManager::UnregisterNodeEventType(const int32 NodeUniqueID)
+{
+	FString ChangedEventName;
+	{
+		FScopeLock Lock(&RegistryCriticalSection);
+
+		FLiveNodeSignature RemovedEntry;
+		if (!LiveNodeSignatures.RemoveAndCopyValue(NodeUniqueID, RemovedEntry))
+		{
+			return;
+		}
+
+		if (!RemovedEntry.EventName.IsEmpty())
+		{
+			if (TSet<int32>* NodeSet = LiveEventToNodes.Find(RemovedEntry.EventName))
+			{
+				NodeSet->Remove(NodeUniqueID);
+				if (NodeSet->Num() == 0)
+				{
+					LiveEventToNodes.Remove(RemovedEntry.EventName);
+				}
+			}
+
+			if (RefreshLiveEventEntryLocked(RemovedEntry.EventName))
+			{
+				ChangedEventName = RemovedEntry.EventName;
+			}
+		}
+	}
+
+	if (!ChangedEventName.IsEmpty())
+	{
+		StartEventTypeNotify(ChangedEventName);
+	}
+}
+
+bool FGameEventTypeManager::FindEventSignatureConflicts(
+	const FString& EventName,
+	const FEventTypeInfo& ExpectedTypeInfo,
+	TArray<FEventSignatureConflict>& OutConflicts,
+	const int32 IgnoreNodeUniqueID,
+	const FName IgnoreAssetKey) const
+{
+	OutConflicts.Empty();
+	if (EventName.IsEmpty())
+	{
+		return false;
+	}
+
+	FEventTypeInfo NormalizedExpected = ExpectedTypeInfo;
+	NormalizeEventTypeInfo(NormalizedExpected);
+
+	FScopeLock Lock(&RegistryCriticalSection);
+
+	// 通过事件名倒排索引 O(1) 定位到监听该事件的在线节点与持久化资产，避免全工程线性遍历
+	TSet<FName> LiveAssetKeys;
+	if (const TSet<int32>* LiveNodeIDs = LiveEventToNodes.Find(EventName))
+	{
+		for (const int32 NodeID : *LiveNodeIDs)
+		{
+			const FLiveNodeSignature* LiveSig = LiveNodeSignatures.Find(NodeID);
+			if (!LiveSig)
+			{
+				continue;
+			}
+			// 实时内存签名覆盖同资产未保存的磁盘旧标签
+			if (!LiveSig->OwnerAssetKey.IsNone())
+			{
+				LiveAssetKeys.Add(LiveSig->OwnerAssetKey);
+			}
+			if (NodeID == IgnoreNodeUniqueID)
+			{
+				continue;
+			}
+			if (!AreEventSignaturesCompatible(LiveSig->TypeInfo, NormalizedExpected))
+			{
+				FEventSignatureConflict Conflict;
+				Conflict.SourcePath = !LiveSig->OwnerAssetKey.IsNone()
+					? LiveSig->OwnerAssetKey.ToString()
+					: FString::Printf(TEXT("LiveNode#%d"), NodeID);
+				Conflict.TypeInfo = LiveSig->TypeInfo;
+				OutConflicts.Add(MoveTemp(Conflict));
+			}
+		}
+	}
+
+	if (const TMap<FName, FEventTypeInfo>* PersistedSources = PersistedEventSources.Find(EventName))
+	{
+		for (const TPair<FName, FEventTypeInfo>& AssetPair : *PersistedSources)
+		{
+			if (AssetPair.Key == IgnoreAssetKey || LiveAssetKeys.Contains(AssetPair.Key))
+			{
+				continue;
+			}
+			if (!AreEventSignaturesCompatible(AssetPair.Value, NormalizedExpected))
+			{
+				FEventSignatureConflict Conflict;
+				Conflict.SourcePath = AssetPair.Key.ToString();
+				Conflict.TypeInfo = AssetPair.Value;
+				OutConflicts.Add(MoveTemp(Conflict));
+			}
+		}
+	}
+
+	if (const FEventTypeInfo* NativeInfo = NativeEventSignatures.Find(EventName))
+	{
+		if (!AreEventSignaturesCompatible(*NativeInfo, NormalizedExpected))
+		{
+			FEventSignatureConflict Conflict;
+			Conflict.SourcePath = TEXT("Native(C++)");
+			Conflict.TypeInfo = *NativeInfo;
+			OutConflicts.Add(MoveTemp(Conflict));
+		}
+	}
+
+	return OutConflicts.Num() > 0;
+}
+
+bool FGameEventTypeManager::HasAnyEventSignatureConflict(const FString& EventName, TArray<FEventSignatureConflict>& OutSources) const
+{
+	OutSources.Empty();
+	if (EventName.IsEmpty())
+	{
+		return false;
+	}
+
+	FScopeLock Lock(&RegistryCriticalSection);
+
+	// 仅查该事件名在倒排索引中的注册源，复杂度 O(1 + K_listeners)
+	TSet<FName> LiveAssetKeys;
+	if (const TSet<int32>* LiveNodeIDs = LiveEventToNodes.Find(EventName))
+	{
+		for (const int32 NodeID : *LiveNodeIDs)
+		{
+			const FLiveNodeSignature* LiveSig = LiveNodeSignatures.Find(NodeID);
+			if (!LiveSig)
+			{
+				continue;
+			}
+			if (!LiveSig->OwnerAssetKey.IsNone())
+			{
+				LiveAssetKeys.Add(LiveSig->OwnerAssetKey);
+			}
+			FEventSignatureConflict Source;
+			Source.SourcePath = !LiveSig->OwnerAssetKey.IsNone()
+				? LiveSig->OwnerAssetKey.ToString()
+				: FString::Printf(TEXT("LiveNode#%d"), NodeID);
+			Source.TypeInfo = LiveSig->TypeInfo;
+			OutSources.Add(MoveTemp(Source));
+		}
+	}
+
+	if (const TMap<FName, FEventTypeInfo>* PersistedSources = PersistedEventSources.Find(EventName))
+	{
+		for (const TPair<FName, FEventTypeInfo>& AssetPair : *PersistedSources)
+		{
+			if (LiveAssetKeys.Contains(AssetPair.Key))
+			{
+				continue;
+			}
+			FEventSignatureConflict Source;
+			Source.SourcePath = AssetPair.Key.ToString();
+			Source.TypeInfo = AssetPair.Value;
+			OutSources.Add(MoveTemp(Source));
+		}
+	}
+
+	if (const FEventTypeInfo* NativeInfo = NativeEventSignatures.Find(EventName))
+	{
+		FEventSignatureConflict Source;
+		Source.SourcePath = TEXT("Native(C++)");
+		Source.TypeInfo = *NativeInfo;
+		OutSources.Add(MoveTemp(Source));
+	}
+
+	if (OutSources.Num() <= 1)
+	{
+		return false;
+	}
+
+	const FEventTypeInfo& FirstSig = OutSources[0].TypeInfo;
+	for (int32 i = 1; i < OutSources.Num(); ++i)
+	{
+		if (!AreEventSignaturesCompatible(OutSources[i].TypeInfo, FirstSig))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FGameEventTypeManager::ValidateAllEventSignatures(TArray<FString>& OutConflictReports) const
+{
+	OutConflictReports.Empty();
+
+	TSet<FString> AllEventNames;
+	{
+		FScopeLock Lock(&RegistryCriticalSection);
+		for (const TPair<FString, TSet<int32>>& Pair : LiveEventToNodes)
+		{
+			if (Pair.Value.Num() > 0)
+			{
+				AllEventNames.Add(Pair.Key);
+			}
+		}
+		for (const TPair<FString, TMap<FName, FEventTypeInfo>>& Pair : PersistedEventSources)
+		{
+			if (Pair.Value.Num() > 0)
+			{
+				AllEventNames.Add(Pair.Key);
+			}
+		}
+		for (const TPair<FString, FEventTypeInfo>& Pair : NativeEventSignatures)
+		{
+			AllEventNames.Add(Pair.Key);
+		}
+	}
+
+	for (const FString& EventName : AllEventNames)
+	{
+		TArray<FEventSignatureConflict> Sources;
+		if (HasAnyEventSignatureConflict(EventName, Sources))
+		{
+			TArray<FString> SourceStrs;
+			SourceStrs.Reserve(Sources.Num());
+			for (const FEventSignatureConflict& Src : Sources)
+			{
+				SourceStrs.Add(FString::Printf(TEXT("%s (%s)"), *Src.SourcePath, *Src.TypeInfo.ToString()));
+			}
+			OutConflictReports.Add(FString::Printf(TEXT("Event[%s]: %s"), *EventName, *FString::Join(SourceStrs, TEXT(" vs "))));
+		}
+	}
+
+	return OutConflictReports.Num() == 0;
+}
+
+void FGameEventTypeManager::ClearNativeEventSignatures()
+{
+	FScopeLock Lock(&RegistryCriticalSection);
+	NativeEventSignatures.Empty();
+}
+
+void FGameEventTypeManager::HandleNativeEventSignatureObserved(const FString& EventName, const TArray<const FProperty*>& ParamProperties)
+{
+	if (EventName.IsEmpty())
+	{
+		return;
+	}
+
+	FEventTypeInfo TypeInfo;
+	for (const FProperty* Prop : ParamProperties)
+	{
+		if (Prop)
+		{
+			AddTypeInfoFromProperty(const_cast<FProperty*>(Prop), TypeInfo);
+		}
+	}
+	NormalizeEventTypeInfo(TypeInfo);
+
+	bool bChanged = false;
+	{
+		FScopeLock Lock(&RegistryCriticalSection);
+		const FEventTypeInfo* Existing = NativeEventSignatures.Find(EventName);
+		if (!Existing || !AreEventSignaturesCompatible(*Existing, TypeInfo))
+		{
+			NativeEventSignatures.Add(EventName, MoveTemp(TypeInfo));
+			// 仅当蓝图侧尚未注册该事件时推送通知，让蓝图 SendEvent 自动推导 C++ 事件参数
+			bChanged = !TypeRegistry.IsEventRegistered(EventName) && !PersistedEventSources.Contains(EventName);
+		}
+	}
+
+	if (bChanged)
+	{
+		StartEventTypeNotify(EventName);
+	}
+}
+
+bool FGameEventTypeManager::AreEventSignaturesCompatible(const FEventTypeInfo& A, const FEventTypeInfo& B)
+{
+	if (A.Parameters.Num() != B.Parameters.Num())
+	{
+		return false;
+	}
+
+	for (int32 i = 0; i < A.Parameters.Num(); ++i)
+	{
+		const FEventParameterInfo& ParamA = A.Parameters[i];
+		const FEventParameterInfo& ParamB = B.Parameters[i];
+		if (ParamA == ParamB)
+		{
+			continue;
+		}
+
+		// 允许非容器标量 float (C++) 与 double (UE5 蓝图默认实数) 互通，不误报冲突
+		const bool bBothScalarReal =
+			ParamA.ContainerType == EPinContainerType::None &&
+			ParamB.ContainerType == EPinContainerType::None &&
+			ParamA.PinCategory == UEdGraphSchema_K2::PC_Real &&
+			ParamB.PinCategory == UEdGraphSchema_K2::PC_Real;
+		if (bBothScalarReal)
+		{
+			continue;
+		}
+
+		return false;
+	}
+	return true;
+}
+
+bool FGameEventTypeManager::RefreshLiveEventEntryLocked(const FString& EventName)
+{
+	if (EventName.IsEmpty())
+	{
+		return false;
+	}
+
+	// 通过倒排索引 O(1) 检查是否仍有其他活跃 AddListener 节点持有该事件名
+	if (const TSet<int32>* NodeSet = LiveEventToNodes.Find(EventName))
+	{
+		for (const int32 NodeID : *NodeSet)
+		{
+			if (const FLiveNodeSignature* LiveSig = LiveNodeSignatures.Find(NodeID))
+			{
+				const FEventTypeInfo* Existing = TypeRegistry.GetEventTypeInfo(EventName);
+				const bool bChanged = !Existing || (*Existing != LiveSig->TypeInfo);
+				TypeRegistry.RegisterEventType(EventName, LiveSig->TypeInfo);
+				return bChanged;
+			}
+		}
+	}
+
+	const bool bExisted = TypeRegistry.IsEventRegistered(EventName);
+	TypeRegistry.UnregisterEventType(EventName);
+	return bExisted;
 }
 
 bool FGameEventTypeManager::GetEventTypeInfo(const FString& EventName, FEventTypeInfo& OutTypeInfo) const
@@ -528,9 +1002,17 @@ bool FGameEventTypeManager::GetEventTypeInfo(const FString& EventName, FEventTyp
 			OutTypeInfo = *LiveTypeInfo;
 			bFound = true;
 		}
-		else if (const FEventTypeInfo* PersistedTypeInfo = PersistedEventMap.Find(EventName))
+		else if (const TMap<FName, FEventTypeInfo>* PersistedSources = PersistedEventSources.Find(EventName))
 		{
-			OutTypeInfo = *PersistedTypeInfo;
+			if (PersistedSources->Num() > 0)
+			{
+				OutTypeInfo = PersistedSources->CreateConstIterator()->Value;
+				bFound = true;
+			}
+		}
+		else if (const FEventTypeInfo* NativeTypeInfo = NativeEventSignatures.Find(EventName))
+		{
+			OutTypeInfo = *NativeTypeInfo;
 			bFound = true;
 		}
 	}
@@ -551,7 +1033,16 @@ bool FGameEventTypeManager::IsEventRegistered(const FString& EventName) const
 	}
 
 	FScopeLock Lock(&RegistryCriticalSection);
-	return TypeRegistry.IsEventRegistered(EventName) || PersistedEventMap.Contains(EventName);
+	if (TypeRegistry.IsEventRegistered(EventName))
+	{
+		return true;
+	}
+	const TMap<FName, FEventTypeInfo>* PersistedSources = PersistedEventSources.Find(EventName);
+	if (PersistedSources != nullptr && PersistedSources->Num() > 0)
+	{
+		return true;
+	}
+	return NativeEventSignatures.Contains(EventName);
 }
 
 void FGameEventTypeManager::UnregisterEventType(const FString& EventName)
@@ -563,6 +1054,9 @@ void FGameEventTypeManager::UnregisterEventType(const FString& EventName)
 void FGameEventTypeManager::ClearAllEventTypes()
 {
 	FScopeLock Lock(&RegistryCriticalSection);
+	LiveNodeSignatures.Empty();
+	LiveEventToNodes.Empty();
+	NativeEventSignatures.Empty();
 	TypeRegistry.ClearAll();
 }
 
@@ -571,11 +1065,18 @@ TArray<FString> FGameEventTypeManager::GetAllRegisteredEventNames() const
 	FScopeLock Lock(&RegistryCriticalSection);
 
 	TSet<FString> UniqueNames;
-	for (const TPair<FString, FEventTypeInfo>& Pair : PersistedEventMap)
+	for (const TPair<FString, TMap<FName, FEventTypeInfo>>& Pair : PersistedEventSources)
+	{
+		if (Pair.Value.Num() > 0)
+		{
+			UniqueNames.Add(Pair.Key);
+		}
+	}
+	for (const TPair<FString, FEventTypeInfo>& Pair : TypeRegistry.EventTypes)
 	{
 		UniqueNames.Add(Pair.Key);
 	}
-	for (const TPair<FString, FEventTypeInfo>& Pair : TypeRegistry.EventTypes)
+	for (const TPair<FString, FEventTypeInfo>& Pair : NativeEventSignatures)
 	{
 		UniqueNames.Add(Pair.Key);
 	}
@@ -596,6 +1097,34 @@ bool FGameEventTypeManager::AnalyzeAndRegisterFunctionType(const FString& EventN
 		RegisterEventType(EventName, TypeInfo);
 		UE_LOG_GAS_INFO(TEXT("Event[%s] - Auto-registered function type [%s::%s] -> [%s]"),
 		                *EventName,
+		                *Receiver->GetName(),
+		                *FunctionName,
+		                *TypeInfo.ToString());
+		return true;
+	}
+
+	UE_LOG_GAS_WARNING(TEXT("Event[%s] - Cannot analyze function signature [%s::%s]"),
+	                   *EventName,
+	                   *Receiver->GetName(),
+	                   *FunctionName);
+	return false;
+}
+
+bool FGameEventTypeManager::AnalyzeAndRegisterNodeFunctionType(const int32 NodeUniqueID, const FString& EventName, const UClass* Receiver, const FString& FunctionName, const FName OwnerAssetKey)
+{
+	if (EventName.IsEmpty() || !Receiver || FunctionName.IsEmpty())
+	{
+		UnregisterNodeEventType(NodeUniqueID);
+		return false;
+	}
+
+	FEventTypeInfo TypeInfo;
+	if (AnalyzeFunctionSignature(Receiver, FunctionName, TypeInfo))
+	{
+		RegisterNodeEventType(NodeUniqueID, EventName, TypeInfo, OwnerAssetKey);
+		UE_LOG_GAS_INFO(TEXT("Event[%s] - Auto-registered node[%d] function type [%s::%s] -> [%s]"),
+		                *EventName,
+		                NodeUniqueID,
 		                *Receiver->GetName(),
 		                *FunctionName,
 		                *TypeInfo.ToString());
@@ -687,7 +1216,20 @@ void FGameEventTypeManager::ScanAllBlueprintEventSignatures()
 	TSet<FString> ChangedEvents;
 	{
 		FScopeLock Lock(&RegistryCriticalSection);
+
+		// 记录刷新前每个事件的代表签名，用于增量通知真正变化的事件
+		TMap<FString, FEventTypeInfo> OldRepresentativeMap;
+		OldRepresentativeMap.Reserve(PersistedEventSources.Num());
+		for (const TPair<FString, TMap<FName, FEventTypeInfo>>& Pair : PersistedEventSources)
+		{
+			if (Pair.Value.Num() > 0)
+			{
+				OldRepresentativeMap.Add(Pair.Key, Pair.Value.CreateConstIterator()->Value);
+			}
+		}
+
 		AssetEventSignatures.Empty();
+		PersistedEventSources.Empty();
 
 		for (const FAssetData& AssetData : TaggedAssets)
 		{
@@ -698,12 +1240,47 @@ void FGameEventTypeManager::ScanAllBlueprintEventSignatures()
 				if (DeserializeEventSignaturesFromJson(JsonTagValue, ParsedSignatures) && ParsedSignatures.Num() > 0)
 				{
 					const FName AssetKey(*AssetData.GetSoftObjectPath().ToString());
+					for (const TPair<FString, FEventTypeInfo>& EventPair : ParsedSignatures)
+					{
+						TMap<FName, FEventTypeInfo>& Sources = PersistedEventSources.FindOrAdd(EventPair.Key);
+						if (Sources.Num() > 0)
+						{
+							const auto FirstIt = Sources.CreateConstIterator();
+							if (FirstIt->Value != EventPair.Value)
+							{
+								UE_LOG(LogGameEventNode, Warning,
+								       TEXT("GameEvent[%s] has conflicting signatures across Blueprint assets: '%s' (%s) vs '%s' (%s)."),
+								       *EventPair.Key,
+								       *FirstIt->Key.ToString(), *FirstIt->Value.ToString(),
+								       *AssetKey.ToString(), *EventPair.Value.ToString());
+							}
+						}
+						Sources.Add(AssetKey, EventPair.Value);
+					}
 					AssetEventSignatures.Add(AssetKey, MoveTemp(ParsedSignatures));
 				}
 			}
 		}
 
-		RebuildPersistedEventIndexLocked(&ChangedEvents);
+		for (const TPair<FString, TMap<FName, FEventTypeInfo>>& Pair : PersistedEventSources)
+		{
+			if (Pair.Value.Num() > 0)
+			{
+				const FEventTypeInfo& NewInfo = Pair.Value.CreateConstIterator()->Value;
+				const FEventTypeInfo* OldInfo = OldRepresentativeMap.Find(Pair.Key);
+				if (!OldInfo || *OldInfo != NewInfo)
+				{
+					ChangedEvents.Add(Pair.Key);
+				}
+			}
+		}
+		for (const TPair<FString, FEventTypeInfo>& OldPair : OldRepresentativeMap)
+		{
+			if (!PersistedEventSources.Contains(OldPair.Key))
+			{
+				ChangedEvents.Add(OldPair.Key);
+			}
+		}
 	}
 
 	for (const FString& EventName : ChangedEvents)
@@ -730,31 +1307,43 @@ void FGameEventTypeManager::HandleGetExtraObjectTags(FAssetRegistryTagsContext C
 
 	TMap<FString, FEventTypeInfo> BlueprintEventSignatures;
 
-	auto ScanGraphs = [&BlueprintEventSignatures](const TArray<TObjectPtr<UEdGraph>>& Graphs)
+	// 递归扫描图及其折叠子图（SubGraphs），确保折叠节点与宏图内的 AddListener 也能被持久化索引
+	TFunction<void(const UEdGraph*)> ScanSingleGraph = [&BlueprintEventSignatures, &ScanSingleGraph](const UEdGraph* Graph)
+	{
+		if (!Graph)
+		{
+			return;
+		}
+		for (const UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (const UK2Node_AddListener* AddListenerNode = Cast<UK2Node_AddListener>(Node))
+			{
+				FString EventName;
+				FEventTypeInfo TypeInfo;
+				if (AddListenerNode->ExtractEventSignature(EventName, TypeInfo) && !EventName.IsEmpty())
+				{
+					NormalizeEventTypeInfo(TypeInfo);
+					BlueprintEventSignatures.Add(EventName, MoveTemp(TypeInfo));
+				}
+			}
+		}
+		for (const UEdGraph* SubGraph : Graph->SubGraphs)
+		{
+			ScanSingleGraph(SubGraph);
+		}
+	};
+
+	auto ScanGraphs = [&ScanSingleGraph](const TArray<TObjectPtr<UEdGraph>>& Graphs)
 	{
 		for (const UEdGraph* Graph : Graphs)
 		{
-			if (!Graph)
-			{
-				continue;
-			}
-			for (const UEdGraphNode* Node : Graph->Nodes)
-			{
-				if (const UK2Node_AddListener* AddListenerNode = Cast<UK2Node_AddListener>(Node))
-				{
-					FString EventName;
-					FEventTypeInfo TypeInfo;
-					if (AddListenerNode->ExtractEventSignature(EventName, TypeInfo) && !EventName.IsEmpty())
-					{
-						BlueprintEventSignatures.Add(EventName, MoveTemp(TypeInfo));
-					}
-				}
-			}
+			ScanSingleGraph(Graph);
 		}
 	};
 
 	ScanGraphs(Blueprint->UbergraphPages);
 	ScanGraphs(Blueprint->FunctionGraphs);
+	ScanGraphs(Blueprint->MacroGraphs);
 
 	if (BlueprintEventSignatures.Num() > 0)
 	{
@@ -798,34 +1387,16 @@ void FGameEventTypeManager::ProcessAssetData(const FAssetData& AssetData, bool b
 	FString JsonTagValue;
 	const bool bHasTag = AssetData.GetTagValue<FString>(EventSignaturesAssetTagName, JsonTagValue) && !JsonTagValue.IsEmpty();
 
-	TSet<FString> ChangedEvents;
-	bool bModified = false;
+	TMap<FString, FEventTypeInfo> ParsedSignatures;
+	if (bHasTag)
+	{
+		DeserializeEventSignaturesFromJson(JsonTagValue, ParsedSignatures);
+	}
 
+	TSet<FString> ChangedEvents;
 	{
 		FScopeLock Lock(&RegistryCriticalSection);
-
-		if (bHasTag)
-		{
-			TMap<FString, FEventTypeInfo> ParsedSignatures;
-			if (DeserializeEventSignaturesFromJson(JsonTagValue, ParsedSignatures) && ParsedSignatures.Num() > 0)
-			{
-				AssetEventSignatures.Add(AssetKey, MoveTemp(ParsedSignatures));
-				bModified = true;
-			}
-			else if (AssetEventSignatures.Remove(AssetKey) > 0)
-			{
-				bModified = true;
-			}
-		}
-		else if (AssetEventSignatures.Remove(AssetKey) > 0)
-		{
-			bModified = true;
-		}
-
-		if (bModified)
-		{
-			RebuildPersistedEventIndexLocked(&ChangedEvents);
-		}
+		UpdateAssetSignaturesLocked(AssetKey, MoveTemp(ParsedSignatures), &ChangedEvents);
 	}
 
 	if (bNotifyListeners)
@@ -840,18 +1411,12 @@ void FGameEventTypeManager::ProcessAssetData(const FAssetData& AssetData, bool b
 void FGameEventTypeManager::RemoveAssetSignaturesByKey(const FName AssetKey, bool bNotifyListeners)
 {
 	TSet<FString> ChangedEvents;
-	bool bModified = false;
-
 	{
 		FScopeLock Lock(&RegistryCriticalSection);
-		if (AssetEventSignatures.Remove(AssetKey) > 0)
-		{
-			bModified = true;
-			RebuildPersistedEventIndexLocked(&ChangedEvents);
-		}
+		UpdateAssetSignaturesLocked(AssetKey, TMap<FString, FEventTypeInfo>(), &ChangedEvents);
 	}
 
-	if (bModified && bNotifyListeners)
+	if (bNotifyListeners)
 	{
 		for (const FString& EventName : ChangedEvents)
 		{
@@ -860,53 +1425,67 @@ void FGameEventTypeManager::RemoveAssetSignaturesByKey(const FName AssetKey, boo
 	}
 }
 
-void FGameEventTypeManager::RebuildPersistedEventIndexLocked(TSet<FString>* OutChangedEvents)
+void FGameEventTypeManager::UpdateAssetSignaturesLocked(
+	const FName AssetKey,
+	TMap<FString, FEventTypeInfo>&& NewSignatures,
+	TSet<FString>* OutChangedEvents)
 {
-	TMap<FString, FEventTypeInfo> NewPersistedMap;
-	TMap<FString, FName> EventOwnerAssetMap;
-
-	for (const TPair<FName, TMap<FString, FEventTypeInfo>>& AssetPair : AssetEventSignatures)
+	TMap<FString, FEventTypeInfo> OldSignatures;
+	const bool bHadOld = AssetEventSignatures.RemoveAndCopyValue(AssetKey, OldSignatures);
+	if (!bHadOld && NewSignatures.Num() == 0)
 	{
-		for (const TPair<FString, FEventTypeInfo>& EventPair : AssetPair.Value)
-		{
-			if (const FEventTypeInfo* ExistingInfo = NewPersistedMap.Find(EventPair.Key))
-			{
-				if (*ExistingInfo != EventPair.Value)
-				{
-					const FName PreviousAsset = EventOwnerAssetMap.FindRef(EventPair.Key);
-					UE_LOG(LogGameEventNode, Warning,
-					       TEXT("GameEvent[%s] has conflicting signatures across Blueprint assets: '%s' (%s) vs '%s' (%s)."),
-					       *EventPair.Key,
-					       *PreviousAsset.ToString(), *ExistingInfo->ToString(),
-					       *AssetPair.Key.ToString(), *EventPair.Value.ToString());
-				}
-			}
-			else
-			{
-				NewPersistedMap.Add(EventPair.Key, EventPair.Value);
-				EventOwnerAssetMap.Add(EventPair.Key, AssetPair.Key);
-			}
-		}
+		return;
 	}
 
-	if (OutChangedEvents)
+	// 仅对当前单个资产涉及的事件名增量更新倒排索引，复杂度 O(k_events_in_asset)
+	for (const TPair<FString, FEventTypeInfo>& OldPair : OldSignatures)
 	{
-		for (const TPair<FString, FEventTypeInfo>& Pair : NewPersistedMap)
+		if (TMap<FName, FEventTypeInfo>* Sources = PersistedEventSources.Find(OldPair.Key))
 		{
-			const FEventTypeInfo* OldInfo = PersistedEventMap.Find(Pair.Key);
-			if (!OldInfo || *OldInfo != Pair.Value)
+			Sources->Remove(AssetKey);
+			if (Sources->Num() == 0)
 			{
-				OutChangedEvents->Add(Pair.Key);
+				PersistedEventSources.Remove(OldPair.Key);
 			}
 		}
-		for (const TPair<FString, FEventTypeInfo>& OldPair : PersistedEventMap)
+		if (OutChangedEvents)
 		{
-			if (!NewPersistedMap.Contains(OldPair.Key))
+			const FEventTypeInfo* NewInfo = NewSignatures.Find(OldPair.Key);
+			if (!NewInfo || *NewInfo != OldPair.Value)
 			{
 				OutChangedEvents->Add(OldPair.Key);
 			}
 		}
 	}
 
-	PersistedEventMap = MoveTemp(NewPersistedMap);
+	if (NewSignatures.Num() > 0)
+	{
+		for (const TPair<FString, FEventTypeInfo>& NewPair : NewSignatures)
+		{
+			TMap<FName, FEventTypeInfo>& Sources = PersistedEventSources.FindOrAdd(NewPair.Key);
+			if (Sources.Num() > 0)
+			{
+				const auto FirstIt = Sources.CreateConstIterator();
+				if (FirstIt->Value != NewPair.Value)
+				{
+					UE_LOG(LogGameEventNode, Warning,
+					       TEXT("GameEvent[%s] has conflicting signatures across Blueprint assets: '%s' (%s) vs '%s' (%s)."),
+					       *NewPair.Key,
+					       *FirstIt->Key.ToString(), *FirstIt->Value.ToString(),
+					       *AssetKey.ToString(), *NewPair.Value.ToString());
+				}
+			}
+			Sources.Add(AssetKey, NewPair.Value);
+
+			if (OutChangedEvents)
+			{
+				const FEventTypeInfo* OldInfo = OldSignatures.Find(NewPair.Key);
+				if (!OldInfo || *OldInfo != NewPair.Value)
+				{
+					OutChangedEvents->Add(NewPair.Key);
+				}
+			}
+		}
+		AssetEventSignatures.Add(AssetKey, MoveTemp(NewSignatures));
+	}
 }
