@@ -31,7 +31,9 @@ public class GameEventSystemTest : ModuleRules
 					"BlueprintGraph",
 					"UnrealEd",
 					"AutomationController",
-					"ToolMenus"
+					"ToolMenus",
+					"AssetRegistry",
+					"KismetCompiler"
 				});
 		}
 	}

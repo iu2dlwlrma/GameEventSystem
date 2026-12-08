@@ -2023,6 +2023,113 @@ BEGIN_GAME_EVENT_TEST(FGameEventRegressionFixesTest)
 	}
 #endif
 
+	// 5. 多实例隔离（模拟 Multi-PIE 独立 GameInstance 互不串台）
+	{
+		TSharedPtr<FGameEventManager> ServerBus = MakeShared<FGameEventManager>();
+		TSharedPtr<FGameEventManager> ClientBus = MakeShared<FGameEventManager>();
+		const FEventId SharedEvent(TEXT("ArchFix.MultiInstanceIsolation"));
+
+		int32 ServerHits = 0;
+		int32 ClientHits = 0;
+		ServerBus->AddLambdaListener(SharedEvent, TestReceiver, [&](int32 V) { ServerHits += V; });
+		ClientBus->AddLambdaListener(SharedEvent, TestReceiver, [&](int32 V) { ClientHits += V; });
+
+		ServerBus->SendEvent(SharedEvent, WorldContext, false, 100);
+		GAME_EVENT_TEST_EQUAL(ServerHits, 100, "Server 总线应收到自己的事件");
+		GAME_EVENT_TEST_EQUAL(ClientHits, 0, "Client 总线绝不应收到 Server 总线的事件（零串台）");
+
+		ClientBus->SendEvent(SharedEvent, WorldContext, true, 7);
+		GAME_EVENT_TEST_EQUAL(ClientHits, 7, "Client 总线应收到自己的事件");
+		GAME_EVENT_TEST_EQUAL(ServerHits, 100, "Server 总线不应受 Client Pinned 影响");
+
+		ServerBus->Clear();
+		ClientBus->Clear();
+	}
+
+	// 6. C++ Lambda 强类型派发安全（拒绝伪造零值、拒绝异构容器 UB、支持 float <-> double）
+	{
+		const FEventId TypeSafeEvent(TEXT("ArchFix.LambdaTypeSafety"));
+		bool bWrongScalarInvoked = false;
+		EventManager->AddLambdaListener(TypeSafeEvent, TestReceiver,
+			[&](int32 /*UnexpectedInt*/)
+			{
+				bWrongScalarInvoked = true;
+			});
+
+		// 发 FString 给 int32 Lambda：必须直接拒绝调用，绝不喂默认值 0
+		AddExpectedError(TEXT("type mismatch"), EAutomationExpectedErrorFlags::Contains, 1);
+		EventManager->SendEvent(TypeSafeEvent, WorldContext, false, FString(TEXT("NotAnInt")));
+		GAME_EVENT_TEST_TEXT(!bWrongScalarInvoked, "类型不匹配时应直接拒绝执行 Lambda，绝不喂伪造的 0");
+		EventManager->RemoveAllListenersForReceiver(TypeSafeEvent, TestReceiver);
+
+		// 异构容器校验：TArray<double> 发给 TArray<float> Lambda 必须被拦截，不发生 UB
+		const FEventId ContainerEvent(TEXT("ArchFix.LambdaContainerStrict"));
+		bool bWrongContainerInvoked = false;
+		EventManager->AddLambdaListener(ContainerEvent, TestReceiver,
+			[&](const TArray<float>& /*WrongElemArr*/)
+			{
+				bWrongContainerInvoked = true;
+			});
+		AddExpectedError(TEXT("type mismatch"), EAutomationExpectedErrorFlags::Contains, 1);
+		TArray<double> DoubleArr = { 1.5, 2.5 };
+		EventManager->SendEvent(ContainerEvent, WorldContext, false, DoubleArr);
+		GAME_EVENT_TEST_TEXT(!bWrongContainerInvoked, "容器元素布局不匹配时应拒绝执行，杜绝 static_cast UB");
+		EventManager->RemoveAllListenersForReceiver(ContainerEvent, TestReceiver);
+
+		// 标量 float <-> double 双向互通
+		const FEventId RealInteropEvent(TEXT("ArchFix.LambdaFloatDoubleInterop"));
+		float GotFloat = 0.0f;
+		double GotDouble = 0.0;
+		EventManager->AddLambdaListener(RealInteropEvent, TestReceiver, [&](float V) { GotFloat = V; });
+		EventManager->AddLambdaListener(RealInteropEvent, TestReceiver, [&](double V) { GotDouble = V; });
+
+		EventManager->SendEvent(RealInteropEvent, WorldContext, false, 3.25);
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(GotFloat, 3.25f, 1e-4f), "double -> float Lambda 应准确转换");
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(GotDouble, 3.25, 1e-6), "double -> double Lambda 应准确接收");
+
+		GotFloat = 0.0f;
+		GotDouble = 0.0;
+		EventManager->SendEvent(RealInteropEvent, WorldContext, false, 7.5f);
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(GotFloat, 7.5f, 1e-4f), "float -> float Lambda 应准确接收");
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(GotDouble, 7.5, 1e-6), "float -> double Lambda 应准确转换");
+		EventManager->RemoveAllListenersForReceiver(RealInteropEvent, TestReceiver);
+	}
+
+	// 7. FunctionName 路径 float <-> double 双向互通（解决 C++ float 传给 UE5 蓝图 double 丢事件）
+	{
+		const FEventId FuncFloatEvent(TEXT("ArchFix.FuncFloatFromDouble"));
+		const FEventId FuncDoubleEvent(TEXT("ArchFix.FuncDoubleFromFloat"));
+		TestReceiver->ResetTestState();
+
+		EventManager->AddListenerFunction(FuncFloatEvent, TestReceiver, TEXT("OnFloatEvent"));
+		EventManager->AddListenerFunction(FuncDoubleEvent, TestReceiver, TEXT("OnDoubleEvent"));
+
+		EventManager->SendEvent(FuncFloatEvent, WorldContext, false, 42.5);
+		EventManager->SendEvent(FuncDoubleEvent, WorldContext, false, 19.25f);
+
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(TestReceiver->LastReceivedFloat, 42.5f, 1e-4f), "double -> UFunction(float) 应成功送达");
+		GAME_EVENT_TEST_TEXT(FMath::IsNearlyEqual(TestReceiver->LastDoubleValue, 19.25, 1e-6), "float -> UFunction(double) 应成功送达");
+
+		EventManager->RemoveAllListenersForReceiver(TestReceiver);
+	}
+
+	// 8. ReceiverMap Post-GC 僵尸 FObjectKey 自动清扫（杜绝长跑内存泄漏）
+	{
+		TSharedPtr<FGameEventManager> IsolatedGCBus = MakeShared<FGameEventManager>();
+		const FEventId GCEvent(TEXT("ArchFix.PostGCReceiverCleanup"));
+
+		{
+			UGameEventTestReceiver* EphemeralReceiver = NewObject<UGameEventTestReceiver>(GetTransientPackage());
+			IsolatedGCBus->AddLambdaListener(GCEvent, EphemeralReceiver, [&](int32) {});
+			GAME_EVENT_TEST_EQUAL(IsolatedGCBus->GetReceiverMapCount(), 1, "注册临时对象后 ReceiverMap 应为 1");
+		}
+
+		// 强制执行 GC，触发 FCoreUObjectDelegates::GetPostGarbageCollect 自动清扫僵尸 Key
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		GAME_EVENT_TEST_EQUAL(IsolatedGCBus->GetReceiverMapCount(), 0, "临时对象被 GC 后 ReceiverMap 僵尸键应自动归零");
+		GAME_EVENT_TEST_TEXT(!IsolatedGCBus->HasEvent(GCEvent), "所有监听者被 GC 回收后非粘性事件应自动移除");
+	}
+
 	FGameEventTestHelper::CleanupTestEnvironment();
 	return true;
 }
