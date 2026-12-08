@@ -90,7 +90,7 @@ protected:
 	void HandleAssetRenamed(const FAssetData& AssetData, const FString& OldObjectPath);
 
 	/** 响应运行期 C++ 侧自动上报的事件签名（零建表：自动让蓝图节点感知 C++ 事件参数） */
-	void HandleNativeEventSignatureObserved(const FString& EventName, const TArray<const FProperty*>& ParamProperties);
+	void HandleNativeEventSignatureObserved(const FString& EventName, TArrayView<const FProperty* const> ParamProperties);
 	/** 比较两份事件签名是否兼容（放行 C++ float 与 UE5 蓝图 double 之间的浮点互通） */
 	static bool AreEventSignaturesCompatible(const FEventTypeInfo& A, const FEventTypeInfo& B);
 
@@ -128,6 +128,9 @@ protected:
 
 	/** 运行期自动观测到的 C++ 事件签名缓存（零建表，辅助蓝图推导参数并做跨 C++/BP 冲突提示） */
 	TMap<FString, FEventTypeInfo> NativeEventSignatures;
+
+	/** GameThread 热路径去重缓存（EventName -> FProperty* 原始指针哈希），避免高频 SendEvent 重复解析与加锁 */
+	TMap<FString, uint64> ObservedNativeRawSignatureCache;
 
 	/** Registered SendEvent node change listeners keyed by EventName -> NodeUniqueID -> Callback. */
 	TMap<FString, TMap<int32, TFunction<void()>>> EventTypeNotifyGroup;

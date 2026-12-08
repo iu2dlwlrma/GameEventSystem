@@ -168,6 +168,7 @@ void FGameEventTypeManager::Shutdown()
 	AssetEventSignatures.Empty();
 	PersistedEventSources.Empty();
 	NativeEventSignatures.Empty();
+	ObservedNativeRawSignatureCache.Empty();
 	LiveNodeSignatures.Empty();
 	LiveEventToNodes.Empty();
 	TypeRegistry.ClearAll();
@@ -890,14 +891,32 @@ void FGameEventTypeManager::ClearNativeEventSignatures()
 {
 	FScopeLock Lock(&RegistryCriticalSection);
 	NativeEventSignatures.Empty();
+	ObservedNativeRawSignatureCache.Empty();
 }
 
-void FGameEventTypeManager::HandleNativeEventSignatureObserved(const FString& EventName, const TArray<const FProperty*>& ParamProperties)
+void FGameEventTypeManager::HandleNativeEventSignatureObserved(const FString& EventName, TArrayView<const FProperty* const> ParamProperties)
 {
 	if (EventName.IsEmpty())
 	{
 		return;
 	}
+
+	// 热路径 O(1) 指针哈希去重：同一事件以相同 C++ 参数签名重复 SendEvent 时，直接跳过反射解析与加锁
+	uint64 RawHash = static_cast<uint64>(ParamProperties.Num()) * 0x9E3779B97F4A7C15ULL;
+	for (const FProperty* Prop : ParamProperties)
+	{
+		const uint64 PtrVal = reinterpret_cast<uint64>(Prop);
+		RawHash ^= PtrVal + 0x9E3779B97F4A7C15ULL + (RawHash << 6) + (RawHash >> 2);
+	}
+
+	if (const uint64* CachedHash = ObservedNativeRawSignatureCache.Find(EventName))
+	{
+		if (*CachedHash == RawHash)
+		{
+			return;
+		}
+	}
+	ObservedNativeRawSignatureCache.Add(EventName, RawHash);
 
 	FEventTypeInfo TypeInfo;
 	for (const FProperty* Prop : ParamProperties)
@@ -1057,6 +1076,7 @@ void FGameEventTypeManager::ClearAllEventTypes()
 	LiveNodeSignatures.Empty();
 	LiveEventToNodes.Empty();
 	NativeEventSignatures.Empty();
+	ObservedNativeRawSignatureCache.Empty();
 	TypeRegistry.ClearAll();
 }
 

@@ -2,7 +2,7 @@
 #include "CoreMinimal.h"
 #include "Misc/StringBuilder.h"
 
-GAMEEVENTSYSTEM_API DECLARE_LOG_CATEGORY_EXTERN(LogGameEventSystem, VeryVerbose, All);
+GAMEEVENTSYSTEM_API DECLARE_LOG_CATEGORY_EXTERN(LogGameEventSystem, Log, All);
 
 #if UE_BUILD_SHIPPING
 #define WITH_GES_DEBUG_LOG 0
