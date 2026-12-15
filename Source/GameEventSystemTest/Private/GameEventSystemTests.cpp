@@ -414,7 +414,7 @@ BEGIN_GAME_EVENT_TEST(FGameEventBasicTypesTest)
 		GAME_EVENT_TEST_TEXT(bSendResult, "64位枚举事件发送应该成功");
 		FGameEventTestHelper::WaitForEventProcessing();
 		GAME_EVENT_TEST_TEXT(FGameEventTestHelper::VerifyEventReceived(TestReceiver), "应该接收到64位枚举事件");
-		GAME_EVENT_TEST_EQUAL(TestReceiver->LastEnum64Value, TestValue, "接收到的64位枚举值应该正确(%lld)", TestValue);
+		GAME_EVENT_TEST_EQUAL(TestReceiver->LastEnum64Value, TestValue, "接收到的64位枚举值应该正确(%llu)", static_cast<uint64>(TestValue));
 
 		TestReceiver->ResetTestState();
 

@@ -114,7 +114,7 @@ public:
 	FGESShowcaseStateChangedDelegate OnStateChanged;
 
 private:
-	/** 更新最新验证结果卡片、写入日志并在屏幕左上角打印简明提示 */
+	/** 更新最新验证结果卡片并记录结构化日志。 */
 	void ReportActionResult(
 		EGESShowcaseRunStatus Status,
 		const FString& FeatureTitle,
