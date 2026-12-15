@@ -35,7 +35,7 @@ TSharedRef<SWidget> UGESTestWidget::RebuildWidget()
 
 	TSharedRef<SOverlay> RootOverlay = SNew(SOverlay)
 
-	// 1. 左上角极简状态徽章（不遮挡 3D 展台主体，已彻底去掉右下角日志面板）
+	// 1. 左上角极简状态徽章（不遮挡 3D 展台主体）
 	+ SOverlay::Slot()
 	.HAlign(HAlign_Left)
 	.VAlign(VAlign_Top)
@@ -195,7 +195,7 @@ TSharedRef<SWidget> UGESTestWidget::RebuildWidget()
 					]
 				]
 
-				// 底部通用操作按钮（重置舞台 + 30 项全量回归自检）
+				// 底部通用操作按钮（重置舞台与全量自检）
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				.Padding(FMargin(0.0f, 8.0f, 0.0f, 0.0f))

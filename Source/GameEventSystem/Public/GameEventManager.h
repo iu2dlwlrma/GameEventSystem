@@ -173,7 +173,7 @@ FString FGameEventManager::AddLambdaListener(const FEventId& EventId, UObject* R
 {
 	if (!Receiver)
 	{
-		GES_LOG_ERROR(TEXT("Event[%s] - Receiver cannot be null for Lambda listener"), *EventId.GetName());
+		GES_LOG_ERROR(TEXT("lambda listener rejected, reason=null_receiver event=%s"), *EventId.GetName());
 		return FString();
 	}
 

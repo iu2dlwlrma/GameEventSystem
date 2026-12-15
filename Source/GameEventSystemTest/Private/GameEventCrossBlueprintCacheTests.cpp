@@ -246,9 +246,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 	UEdGraph* GraphC = GetEventGraph(BP_SenderC);
 	UEdGraph* GraphD = GetEventGraph(BP_SenderD);
 
-	// =========================================================================
 	// 用例 1：跨多蓝图实时签名同步（BP_ListenerA 声明 -> BP_SenderC & BP_SenderD 自动同步）
-	// =========================================================================
 	{
 		const FString EventName = TEXT("CrossCache.BasicMultiBP");
 		UK2Node_AddListener* AddA = SpawnAddListener(GraphA, EventName, EEventBindType::Delegate);
@@ -280,9 +278,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("[1] Param2 应为 Array<FVector>"), PinsC[2]->PinType.ContainerType, EPinContainerType::Array);
 		}
 
-		// =====================================================================
 		// 用例 2：热修改第 0 个参数类型（int -> bool），验证通知生效且 Pins 视觉顺序不打乱
-		// =====================================================================
 		if (UEdGraphPin* DataType0 = AddA->FindPin(TEXT("DataType")))
 		{
 			DataType0->PinType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
@@ -306,9 +302,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		AddA->DestroyNode();
 	}
 
-	// =========================================================================
 	// 用例 3：蓝图自定义类参数（SKEL_* 骨架类路径污染检查）
-	// =========================================================================
 	{
 		const FString EventName = TEXT("CrossCache.BPClassParam");
 		FEdGraphPinType BPActorParamType;
@@ -367,9 +361,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		AddFuncA->DestroyNode();
 	}
 
-	// =========================================================================
 	// 用例 4：节点改名与删除后的缓存失效（不得在 TypeRegistry 永久残留）
-	// =========================================================================
 	{
 		const FString OldEvent = TEXT("CrossCache.OldName");
 		const FString NewEvent = TEXT("CrossCache.NewName");
@@ -394,9 +386,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("[4] 删除唯一 AddListener 节点后 NewEvent 应从内存缓存清理（无残留）"), TypeMgr->IsEventRegistered(NewEvent));
 	}
 
-	// =========================================================================
 	// 用例 5：多蓝图（BP_ListenerA + BP_ListenerB）共享同一事件，删一保一、全删清空
-	// =========================================================================
 	{
 		const FString SharedEvent = TEXT("CrossCache.SharedEvent");
 		UK2Node_AddListener* AddA = SpawnAddListener(GraphA, SharedEvent, EEventBindType::Delegate);
@@ -418,9 +408,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 			TypeMgr->IsEventRegistered(SharedEvent));
 	}
 
-	// =========================================================================
 	// 用例 6：折叠子图（SubGraphs）内 AddListener 的 AssetRegistry 标签采集
-	// =========================================================================
 	{
 		const FString SubGraphEvent = TEXT("CrossCache.CollapsedSubGraph");
 		UEdGraph* SubGraph = NewObject<UEdGraph>(GraphA, TEXT("CollapsedSubGraph_Test"));
@@ -440,9 +428,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		GraphA->SubGraphs.Remove(SubGraph);
 	}
 
-	// =========================================================================
 	// 用例 7：模拟重启编辑器（清空 TypeRegistry -> JSON 标签反序列化恢复 -> 跨蓝图校验）
-	// =========================================================================
 	{
 		const FString PersistEvent = TEXT("CrossCache.PersistRestart");
 		UK2Node_AddListener* AddB = SpawnAddListener(GraphB, PersistEvent, EEventBindType::Delegate);
@@ -491,9 +477,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		AddB->DestroyNode();
 	}
 
-	// =========================================================================
 	// 用例 8：A / B / C 三蓝图同时监听同一事件，D 蓝图发送（缓存归属、热回退与逐一删除校验）
-	// =========================================================================
 	{
 		UBlueprint* BP_ListenerC = CreateTransientBlueprint(TEXT("BP_CacheTest_ListenerC"));
 		TestNotNull(TEXT("[8] BP_ListenerC 应创建成功"), BP_ListenerC);
@@ -540,9 +524,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		SendD->DestroyNode();
 	}
 
-	// =========================================================================
 	// 用例 9：跨蓝图签名冲突编译报错（A 改 3 参，B/C 仍 2 参 -> A/B/C/D 全部编译报错并点名冲突蓝图 -> B/C 一键同步后恢复零错误）
-	// =========================================================================
 	{
 		UBlueprint* BP_ConfA = CreateTransientBlueprint(TEXT("BP_Conflict_ListenerA"));
 		UBlueprint* BP_ConfB = CreateTransientBlueprint(TEXT("BP_Conflict_ListenerB"));
@@ -661,9 +643,7 @@ bool FGameEventCrossBlueprintNodeCacheTest::RunTest(const FString& Parameters)
 		SendNodeD->DestroyNode();
 	}
 
-	// =========================================================================
 	// 用例 10：零建表 C++ 签名自动上报 + 全工程一键冲突扫描 ValidateAllEventSignatures
-	// =========================================================================
 	{
 		TypeMgr->ClearAllEventTypes();
 

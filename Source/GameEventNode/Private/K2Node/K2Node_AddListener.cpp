@@ -614,7 +614,7 @@ bool UK2Node_AddListener::AnalyzeFunctionAndRegisterEventType() const
 	UClass* TargetClass = ResolveTargetClassForFunction();
 	if (!TargetClass)
 	{
-		UE_LOG_GAS_WARNING(TEXT("Event[%s] - Unable to resolve target class for function '%s'"), *EventName, *FunctionName);
+		UE_LOG_GAS_WARNING(TEXT("target class unresolved, event=%s func=%s"), *EventName, *FunctionName);
 		return false;
 	}
 

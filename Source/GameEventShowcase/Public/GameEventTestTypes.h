@@ -134,10 +134,8 @@ struct GAMEEVENTSHOWCASE_API FGESSimpleStruct
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "GESTest")
 	bool bBoolValue = false;
 
-	/** 默认构造 */
 	FGESSimpleStruct() = default;
 
-	/** 按字段值构造简单结构体 */
 	FGESSimpleStruct(int32 InInt, const FString& InStr, bool InBool)
 		: IntValue(InInt)
 		, StringValue(InStr)
@@ -145,7 +143,6 @@ struct GAMEEVENTSHOWCASE_API FGESSimpleStruct
 	{
 	}
 
-	/** 比较结构体所有字段是否相等 */
 	bool operator==(const FGESSimpleStruct& Other) const
 	{
 		return IntValue == Other.IntValue &&
@@ -153,7 +150,6 @@ struct GAMEEVENTSHOWCASE_API FGESSimpleStruct
 		       bBoolValue == Other.bBoolValue;
 	}
 
-	/** 比较结构体是否不等 */
 	bool operator!=(const FGESSimpleStruct& Other) const
 	{
 		return !(*this == Other);
@@ -226,7 +222,6 @@ struct GAMEEVENTSHOWCASE_API FGESComplexStruct
 		return true;
 	}
 
-	/** 比较是否不等 */
 	bool operator!=(const FGESComplexStruct& Other) const
 	{
 		return !(*this == Other);

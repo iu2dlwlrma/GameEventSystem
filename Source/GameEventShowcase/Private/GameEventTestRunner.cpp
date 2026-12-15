@@ -163,11 +163,8 @@ void UGESTestRunner::RunAllSuites()
 	}
 
 	const FString ReportPath = WriteReportFile();
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("========================================"));
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("GameEventSystem 全部测试完成: 总计=%d, 通过=%d, 失败=%d, 总耗时=%.2fms"),
-	       Results.Num(), GetPassedCount(), GetFailedCount(), GetTotalDurationMs());
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("测试报告已写入: %s"), *ReportPath);
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("========================================"));
+	UE_LOG(LogGESRuntimeTest, Display, TEXT("RunAllSuites: completed, total=%d passed=%d failed=%d duration_ms=%.2f report=%s"),
+	       Results.Num(), GetPassedCount(), GetFailedCount(), GetTotalDurationMs(), *ReportPath);
 
 	OnTestsUpdated.Broadcast();
 }
@@ -270,11 +267,13 @@ void UGESTestRunner::RunCase(const FString& Category, const FString& Name, TFunc
 
 	if (bPassed)
 	{
-		UE_LOG(LogGESRuntimeTest, Display, TEXT("[PASS] [%s] %s (%.2f ms) - %s"), *Category, *Name, ElapsedMs, *Detail);
+		UE_LOG(LogGESRuntimeTest, Display, TEXT("RunCase: passed, category=%s name=%s duration_ms=%.2f detail=%s"),
+		       *Category, *Name, ElapsedMs, *Detail);
 	}
 	else
 	{
-		UE_LOG(LogGESRuntimeTest, Error, TEXT("[FAIL] [%s] %s (%.2f ms) - %s"), *Category, *Name, ElapsedMs, *Detail);
+		UE_LOG(LogGESRuntimeTest, Error, TEXT("RunCase: failed, category=%s name=%s duration_ms=%.2f detail=%s"),
+		       *Category, *Name, ElapsedMs, *Detail);
 	}
 }
 
@@ -287,9 +286,7 @@ UObject* UGESTestRunner::GetEffectiveWorldContext() const
 	return const_cast<UGESTestRunner*>(this);
 }
 
-// ============================================================================
 // Suite 1: C++ 核心功能
-// ============================================================================
 void UGESTestRunner::RunCppCoreSuite()
 {
 	const FString Cat = TEXT("C++ 核心功能");
@@ -933,9 +930,7 @@ void UGESTestRunner::RunCppCoreSuite()
 	});
 }
 
-// ============================================================================
 // Suite 2: C++ 全数据结构
-// ============================================================================
 void UGESTestRunner::RunCppDataTypesSuite()
 {
 	const FString Cat = TEXT("C++ 全数据结构");
@@ -1330,9 +1325,7 @@ void UGESTestRunner::RunCppDataTypesSuite()
 	});
 }
 
-// ============================================================================
 // Suite 3: C++ 并发与性能
-// ============================================================================
 void UGESTestRunner::RunCppConcurrencySuite()
 {
 	const FString Cat = TEXT("C++ 并发与性能");
@@ -1434,9 +1427,7 @@ void UGESTestRunner::RunCppConcurrencySuite()
 	});
 }
 
-// ============================================================================
 // Suite 4: 蓝图 FunctionName 模式（执行已编译保存的 BP_EventTest_FuncMode）
-// ============================================================================
 void UGESTestRunner::RunBPFuncModeSuite()
 {
 	const FString Cat = TEXT("蓝图 FunctionName 模式");
@@ -1545,9 +1536,7 @@ void UGESTestRunner::RunBPFuncModeSuite()
 	});
 }
 
-// ============================================================================
 // Suite 5: 蓝图 Delegate 模式与全数据结构（执行已编译保存的 BP_EventTest_DelegateMode）
-// ============================================================================
 void UGESTestRunner::RunBPDelegateModeSuite()
 {
 	const FString Cat = TEXT("蓝图 Delegate 与全数据结构");
@@ -1690,9 +1679,7 @@ void UGESTestRunner::RunBPDelegateModeSuite()
 	});
 }
 
-// ============================================================================
 // Suite 6: 跨层互通 C++ <-> BP（执行已编译保存的 BP_EventTest_CrossLayer）
-// ============================================================================
 void UGESTestRunner::RunCrossLayerSuite()
 {
 	const FString Cat = TEXT("跨层互通 C++<->BP");

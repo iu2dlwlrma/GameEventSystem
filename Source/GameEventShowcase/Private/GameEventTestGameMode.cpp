@@ -179,7 +179,7 @@ void AGameEventTestGameMode::SetupShowcaseCameraAndInput()
 
 void AGameEventTestGameMode::RunAutomatedVerificationAndExit()
 {
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("=== 自动验收：3D 交互案例全按钮冒烟 + 流式 10K + 30 项回归自检 ==="));
+	UE_LOG(LogGESRuntimeTest, Display, TEXT("RunAutomatedVerificationAndExit: verification started, scope=showcase_and_suites"));
 
 	if (ShowcaseController)
 	{
@@ -212,7 +212,8 @@ void AGameEventTestGameMode::RunAutomatedVerificationAndExit()
 			if (ShowcaseController->GetLastResult().Status == EGESShowcaseRunStatus::Failed)
 			{
 				++ActionFailCount;
-				UE_LOG(LogGESRuntimeTest, Error, TEXT("交互按钮 [%s] 校验失败: %s"), *ActId, *ShowcaseController->GetLastResult().VerifyDetail);
+				UE_LOG(LogGESRuntimeTest, Error, TEXT("RunAutomatedVerificationAndExit: action failed, action=%s detail=%s"),
+				       *ActId, *ShowcaseController->GetLastResult().VerifyDetail);
 			}
 			else
 			{
@@ -220,7 +221,7 @@ void AGameEventTestGameMode::RunAutomatedVerificationAndExit()
 			}
 		}
 
-		// 额外完整推进分帧流式 10,000 次压测直至完成并验证校验和 PASS
+		// 完整推进分帧流式 10,000 次压测并校验结果
 		ShowcaseController->ExecuteAction(TEXT("Stress.10kStream"));
 		int32 GuardFrames = 0;
 		while (ShowcaseController->IsStreamingStressActive() && GuardFrames < 100)
@@ -235,11 +236,12 @@ void AGameEventTestGameMode::RunAutomatedVerificationAndExit()
 		else
 		{
 			++ActionFailCount;
-			UE_LOG(LogGESRuntimeTest, Error, TEXT("流式 10,000 次压测失败: %s"), *ShowcaseController->GetLastResult().VerifyDetail);
+			UE_LOG(LogGESRuntimeTest, Error, TEXT("RunAutomatedVerificationAndExit: streaming stress failed, detail=%s"),
+			       *ShowcaseController->GetLastResult().VerifyDetail);
 		}
 
 		ShowcaseController->ResetStage();
-		UE_LOG(LogGESRuntimeTest, Display, TEXT("3D 交互案例全量冒烟完成：通过=%d，失败=%d（含分帧流式 10,000 次压测 %d 帧）"),
+		UE_LOG(LogGESRuntimeTest, Display, TEXT("RunAutomatedVerificationAndExit: smoke completed, passed=%d failed=%d stream_frames=%d"),
 			ActionPassCount, ActionFailCount, GuardFrames);
 	}
 

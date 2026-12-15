@@ -1,13 +1,10 @@
 #include "GameEventTestObjects.h"
+#include "GameEventSystemTests.h"
 #include "GameEventManager.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Async/Async.h"
 #include "HAL/ThreadManager.h"
-
-// ========================================
-// UGameEventTestReceiver 实现
-// ========================================
 
 UGameEventTestReceiver::UGameEventTestReceiver()
 {
@@ -23,7 +20,6 @@ void UGameEventTestReceiver::ResetTestState()
 	LastReceivedInt = 0;
 	LastReceivedFloat = 0.0f;
 	
-	// 重置所有类型的最后接收值
 	LastBoolValue = false;
 	LastInt8Value = 0;
 	LastUInt8Value = 0;
@@ -70,16 +66,15 @@ void UGameEventTestReceiver::ResetTestState()
 	LastNonBlueprintEnumValue = ENonBlueprintEnum::Option1;
 }
 
-// ========================================
-// 基础类型事件处理函数实现
-// ========================================
-
 void UGameEventTestReceiver::OnBoolEvent(bool bValue)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastBoolValue = bValue;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到布尔事件: %s"), bValue ? TEXT("真") : TEXT("假"));
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnBoolEvent: received, value=%s"), bValue ? TEXT("true") : TEXT("false"));
+	}
 }
 
 void UGameEventTestReceiver::OnInt8Event(int8 Value)
@@ -87,7 +82,10 @@ void UGameEventTestReceiver::OnInt8Event(int8 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastInt8Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到8位整数事件: %d"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnInt8Event: received, value=%d"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnUInt8Event(uint8 Value)
@@ -95,7 +93,10 @@ void UGameEventTestReceiver::OnUInt8Event(uint8 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastUInt8Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到无符号8位整数事件: %u"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnUInt8Event: received, value=%u"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnInt16Event(int16 Value)
@@ -103,7 +104,10 @@ void UGameEventTestReceiver::OnInt16Event(int16 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastInt16Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到16位整数事件: %d"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnInt16Event: received, value=%d"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnUInt16Event(uint16 Value)
@@ -111,7 +115,10 @@ void UGameEventTestReceiver::OnUInt16Event(uint16 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastUInt16Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到无符号16位整数事件: %u"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnUInt16Event: received, value=%u"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnInt32Event(int32 Value)
@@ -119,14 +126,20 @@ void UGameEventTestReceiver::OnInt32Event(int32 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastReceivedInt = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到32位整数事件: %d"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnInt32Event: received, value=%d"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnUInt32Event(uint32 Value)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到无符号32位整数事件: %u"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnUInt32Event: received, value=%u"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnInt64Event(int64 Value)
@@ -134,7 +147,10 @@ void UGameEventTestReceiver::OnInt64Event(int64 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastInt64Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到64位整数事件: %lld"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnInt64Event: received, value=%lld"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnUInt64Event(uint64 Value)
@@ -142,7 +158,10 @@ void UGameEventTestReceiver::OnUInt64Event(uint64 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastUInt64Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到无符号64位整数事件: %llu"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnUInt64Event: received, value=%llu"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnFloatEvent(float Value)
@@ -150,7 +169,10 @@ void UGameEventTestReceiver::OnFloatEvent(float Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastReceivedFloat = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到浮点数事件: %f"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnFloatEvent: received, value=%f"), Value);
+	}
 }
 
 void UGameEventTestReceiver::OnDoubleEvent(double Value)
@@ -158,19 +180,21 @@ void UGameEventTestReceiver::OnDoubleEvent(double Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastDoubleValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到双精度浮点数事件: %lf"), Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnDoubleEvent: received, value=%lf"), Value);
+	}
 }
-
-// ========================================
-// 字符串类型事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnStringEvent(const FString& Value)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastReceivedString = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到字符串事件: %s"), *Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStringEvent: received, value=%s"), *Value);
+	}
 }
 
 void UGameEventTestReceiver::OnNameEvent(const FName& Value)
@@ -178,7 +202,10 @@ void UGameEventTestReceiver::OnNameEvent(const FName& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastNameValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到名称事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnNameEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnTextEvent(const FText& Value)
@@ -186,19 +213,21 @@ void UGameEventTestReceiver::OnTextEvent(const FText& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastTextValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到文本事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnTextEvent: received, value=%s"), *Value.ToString());
+	}
 }
-
-// ========================================
-// 数学类型事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnVectorEvent(const FVector& Value)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastVectorValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到向量事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnVectorEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnVector2DEvent(const FVector2D& Value)
@@ -206,7 +235,10 @@ void UGameEventTestReceiver::OnVector2DEvent(const FVector2D& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastVector2DValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到2D向量事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnVector2DEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnVector4Event(const FVector4& Value)
@@ -214,7 +246,10 @@ void UGameEventTestReceiver::OnVector4Event(const FVector4& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastVector4Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到4D向量事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnVector4Event: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnRotatorEvent(const FRotator& Value)
@@ -222,7 +257,10 @@ void UGameEventTestReceiver::OnRotatorEvent(const FRotator& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastRotatorValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到旋转器事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnRotatorEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnQuatEvent(const FQuat& Value)
@@ -230,7 +268,10 @@ void UGameEventTestReceiver::OnQuatEvent(const FQuat& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastQuatValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到四元数事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnQuatEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnTransformEvent(const FTransform& Value)
@@ -238,7 +279,10 @@ void UGameEventTestReceiver::OnTransformEvent(const FTransform& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastTransformValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到变换事件: 位置=%s"), *Value.GetLocation().ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnTransformEvent: received, location=%s"), *Value.GetLocation().ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnColorEvent(const FColor& Value)
@@ -246,7 +290,10 @@ void UGameEventTestReceiver::OnColorEvent(const FColor& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastColorValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到颜色事件: R=%d G=%d B=%d A=%d"), Value.R, Value.G, Value.B, Value.A);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnColorEvent: received, r=%d g=%d b=%d a=%d"), Value.R, Value.G, Value.B, Value.A);
+	}
 }
 
 void UGameEventTestReceiver::OnLinearColorEvent(const FLinearColor& Value)
@@ -254,19 +301,21 @@ void UGameEventTestReceiver::OnLinearColorEvent(const FLinearColor& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastLinearColorValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到线性颜色事件: R=%.3f G=%.3f B=%.3f A=%.3f"), Value.R, Value.G, Value.B, Value.A);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnLinearColorEvent: received, r=%.3f g=%.3f b=%.3f a=%.3f"), Value.R, Value.G, Value.B, Value.A);
+	}
 }
-
-// ========================================
-// 自定义类型事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnEnumEvent(ETestEnum Value)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastEnumValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到枚举事件: %d"), (int32)Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnEnumEvent: received, value=%d"), static_cast<int32>(Value));
+	}
 }
 
 void UGameEventTestReceiver::OnPriorityEvent(EGameEventPriority Value)
@@ -274,7 +323,10 @@ void UGameEventTestReceiver::OnPriorityEvent(EGameEventPriority Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastPriorityValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到优先级事件: %d"), (int32)Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnPriorityEvent: received, value=%d"), static_cast<int32>(Value));
+	}
 }
 
 void UGameEventTestReceiver::OnStateEvent(EGameEventState Value)
@@ -282,7 +334,10 @@ void UGameEventTestReceiver::OnStateEvent(EGameEventState Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastStateValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到状态事件: %d"), (int32)Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStateEvent: received, value=%d"), static_cast<int32>(Value));
+	}
 }
 
 void UGameEventTestReceiver::OnNonBlueprintEnum64(ENonBlueprintEnum64 Value)
@@ -290,7 +345,10 @@ void UGameEventTestReceiver::OnNonBlueprintEnum64(ENonBlueprintEnum64 Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastEnum64Value = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到枚举事件: %lld"), LastEnum64Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnNonBlueprintEnum64: received, value=%llu"), static_cast<uint64>(LastEnum64Value));
+	}
 }
 
 void UGameEventTestReceiver::OnSimpleStructEvent(const FSimpleTestStruct& Value)
@@ -298,7 +356,10 @@ void UGameEventTestReceiver::OnSimpleStructEvent(const FSimpleTestStruct& Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastSimpleStructValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到简单结构体事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnSimpleStructEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnComplexStructEvent(const FComplexTestStruct& Value)
@@ -306,7 +367,10 @@ void UGameEventTestReceiver::OnComplexStructEvent(const FComplexTestStruct& Valu
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastComplexStructValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到复杂结构体事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnComplexStructEvent: received, value=%s"), *Value.ToString());
+	}
 }
 
 void UGameEventTestReceiver::OnNestedStructEvent(const FNestedContainerStruct& Value)
@@ -314,19 +378,21 @@ void UGameEventTestReceiver::OnNestedStructEvent(const FNestedContainerStruct& V
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastNestedStructValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到嵌套结构体事件: %s"), *Value.ToString());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnNestedStructEvent: received, value=%s"), *Value.ToString());
+	}
 }
-
-// ========================================
-// 容器类型事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnIntArrayEvent(const TArray<int32>& Values)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastIntArrayValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到整数数组事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnIntArrayEvent: received, count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnStringArrayEvent(const TArray<FString>& Values)
@@ -334,7 +400,10 @@ void UGameEventTestReceiver::OnStringArrayEvent(const TArray<FString>& Values)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastStringArrayValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到字符串数组事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStringArrayEvent: received, count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnIntSetEvent(const TSet<int32>& Values)
@@ -342,7 +411,10 @@ void UGameEventTestReceiver::OnIntSetEvent(const TSet<int32>& Values)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastIntSetValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到整数集合事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnIntSetEvent: received, count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnStringToIntMapEvent(const TMap<FString, int32>& Values)
@@ -350,7 +422,10 @@ void UGameEventTestReceiver::OnStringToIntMapEvent(const TMap<FString, int32>& V
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastStringToIntMapValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到字符串到整数映射事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStringToIntMapEvent: received, count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnIntToFloatMapEvent(const TMap<int32, float>& Values)
@@ -358,19 +433,21 @@ void UGameEventTestReceiver::OnIntToFloatMapEvent(const TMap<int32, float>& Valu
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastIntToFloatMapValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到整数到浮点数映射事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnIntToFloatMapEvent: received, count=%d"), Values.Num());
+	}
 }
-
-// ========================================
-// 嵌套容器类型事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnNestedIntArrayEvent(const TArray<TArray<int32>>& Values)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastNestedIntArrayValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到嵌套整数数组事件: 外层数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnNestedIntArrayEvent: received, outer_count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnStringToFloatArrayMapEvent(const TMap<FString, TArray<float>>& Values)
@@ -378,7 +455,10 @@ void UGameEventTestReceiver::OnStringToFloatArrayMapEvent(const TMap<FString, TA
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastStringToFloatArrayMapValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到字符串到浮点数组映射事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStringToFloatArrayMapEvent: received, count=%d"), Values.Num());
+	}
 }
 
 void UGameEventTestReceiver::OnStructArrayEvent(const TArray<FSimpleTestStruct>& Values)
@@ -386,12 +466,11 @@ void UGameEventTestReceiver::OnStructArrayEvent(const TArray<FSimpleTestStruct>&
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastStructArrayValue = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到结构体数组事件: 数量=%d"), Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnStructArrayEvent: received, count=%d"), Values.Num());
+	}
 }
-
-// ========================================
-// 多参数事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnMultiParamEvent(int32 IntValue, const FString& StringValue, bool bBoolValue)
 {
@@ -400,8 +479,11 @@ void UGameEventTestReceiver::OnMultiParamEvent(int32 IntValue, const FString& St
 	LastMultiParamValues.IntValue = IntValue;
 	LastMultiParamValues.StringValue = StringValue;
 	LastMultiParamValues.bBoolValue = bBoolValue;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到多参数事件: 整数=%d, 字符串=%s, 布尔=%s"), 
-	       IntValue, *StringValue, bBoolValue ? TEXT("真") : TEXT("假"));
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnMultiParamEvent: received, int=%d str=%s bool=%s"),
+		       IntValue, *StringValue, bBoolValue ? TEXT("true") : TEXT("false"));
+	}
 }
 
 void UGameEventTestReceiver::OnComplexMultiParamEvent(const FVector& Position, EGameEventPriority Priority, const TArray<int32>& Values)
@@ -411,31 +493,32 @@ void UGameEventTestReceiver::OnComplexMultiParamEvent(const FVector& Position, E
 	LastComplexMultiParamValues.Position = Position;
 	LastComplexMultiParamValues.Priority = Priority;
 	LastComplexMultiParamValues.Values = Values;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到复杂多参数事件: 位置=%s, 优先级=%d, 数组大小=%d"), 
-	       *Position.ToString(), (int32)Priority, Values.Num());
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnComplexMultiParamEvent: received, pos=%s priority=%d count=%d"),
+		       *Position.ToString(), static_cast<int32>(Priority), Values.Num());
+	}
 }
-
-// ========================================
-// 无参数事件处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnSimpleEvent()
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到简单无参数事件"));
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnSimpleEvent: received"));
+	}
 }
-
-// ========================================
-// 边界情况处理函数实现
-// ========================================
 
 void UGameEventTestReceiver::OnBoundaryEnumEvent(EBoundaryEnum Value)
 {
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastBoundaryEnumValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到边界枚举事件: %d"), (int32)Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnBoundaryEnumEvent: received, value=%d"), static_cast<int32>(Value));
+	}
 }
 
 void UGameEventTestReceiver::OnNonBlueprintEnumEvent(ENonBlueprintEnum Value)
@@ -443,12 +526,11 @@ void UGameEventTestReceiver::OnNonBlueprintEnumEvent(ENonBlueprintEnum Value)
 	EventReceivedCount++;
 	AtomicEventCount.fetch_add(1);
 	LastNonBlueprintEnumValue = Value;
-	UE_LOG(LogTemp, Log, TEXT("📊 接收到非蓝图枚举事件: %d"), (int32)Value);
+	if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose))
+	{
+		UE_LOG(LogGameEventSystemTest, Verbose, TEXT("OnNonBlueprintEnumEvent: received, value=%d"), static_cast<int32>(Value));
+	}
 }
-
-// ========================================
-// FGameEventTestHelper 实现
-// ========================================
 
 UGameEventTestReceiver* FGameEventTestHelper::CreateTestReceiver(UObject* Outer)
 {
@@ -540,7 +622,6 @@ FComplexTestStruct FGameEventTestHelper::CreateTestComplexStruct(int32 Id, const
 	Result.Priority = Priority;
 	Result.Position = FVector(Id * 10.0f, Id * 20.0f, Id * 30.0f);
 	
-	// 添加一些测试数据
 	for (int32 i = 0; i < 5; ++i)
 	{
 		Result.Values.Add(Id + i);
@@ -556,7 +637,6 @@ FNestedContainerStruct FGameEventTestHelper::CreateTestNestedStruct()
 {
 	FNestedContainerStruct Result;
 	
-	// 创建嵌套整数数组
 	for (int32 i = 0; i < 3; ++i)
 	{
 		TArray<int32> InnerArray;
@@ -567,7 +647,6 @@ FNestedContainerStruct FGameEventTestHelper::CreateTestNestedStruct()
 		Result.NestedIntArrays.Add(InnerArray);
 	}
 	
-	// 创建字符串到浮点数组的映射
 	for (int32 i = 0; i < 3; ++i)
 	{
 		FString Key = FString::Printf(TEXT("键_%d"), i);
@@ -579,7 +658,6 @@ FNestedContainerStruct FGameEventTestHelper::CreateTestNestedStruct()
 		Result.StringToFloatArrayMap.Add(Key, FloatArray);
 	}
 	
-	// 创建结构体数组
 	for (int32 i = 0; i < 4; ++i)
 	{
 		FSimpleTestStruct TestStruct;
@@ -651,7 +729,6 @@ void FGameEventTestHelper::RunMultiThreadTest(TFunction<void()> TestFunction, in
 		Futures.Add(MoveTemp(Future));
 	}
 	
-	// 等待所有线程完成
 	for (auto& Future : Futures)
 	{
 		Future.Wait();
@@ -666,10 +743,9 @@ bool FGameEventTestHelper::RunStressTest(TFunction<void()> TestFunction, int32 T
 	{
 		TestFunction();
 		
-		// 检查是否超时
 		if ((FPlatformTime::Seconds() - StartTime) > MaxTimeSeconds)
 		{
-			UE_LOG(LogTemp, Warning, TEXT("⚠️ 压力测试在 %d 次迭代后超时（最大时间: %.2f秒）"), i + 1, MaxTimeSeconds);
+			UE_LOG(LogGameEventSystemTest, Warning, TEXT("RunStressTest: timed out, completed=%d max_sec=%.2f"), i + 1, MaxTimeSeconds);
 			return false;
 		}
 	}
@@ -677,7 +753,7 @@ bool FGameEventTestHelper::RunStressTest(TFunction<void()> TestFunction, int32 T
 	const double EndTime = FPlatformTime::Seconds();
 	const double TotalTime = EndTime - StartTime;
 	
-	UE_LOG(LogTemp, Log, TEXT("✅ 压力测试完成: %d 次迭代，总时间: %.3f秒，平均每次: %.6f秒"), 
+	UE_LOG(LogGameEventSystemTest, Log, TEXT("RunStressTest: completed, iterations=%d total_sec=%.3f avg_sec=%.6f"),
 	       TotalIterations, TotalTime, TotalTime / TotalIterations);
 	
 	return true;

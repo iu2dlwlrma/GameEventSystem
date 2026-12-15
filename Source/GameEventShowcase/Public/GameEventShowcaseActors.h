@@ -37,7 +37,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "GESShowcase")
 	virtual void ResetBoothVisual();
 
-	/** 绑定事件通知回调，将 3D 展台收到事件的详情同步回 HUD 日志流 */
+	/** 绑定事件通知回调，将 3D 展台收到事件的详情上报给控制层 */
 	void SetNotifyCallback(FGESShowcaseNotifyDelegate InCallback) { NotifyCallback = MoveTemp(InCallback); }
 
 	/** 配置共享的演示材质（由 GameMode 或关卡默认注入，确保打包后动态变色可用） */
@@ -62,7 +62,7 @@ protected:
 	/** 加载引擎基础形状网格（Cube/Sphere/Cylinder/Cone/Plane） */
 	static UStaticMesh* LoadBasicShapeMesh(const TCHAR* ShapeName);
 
-	/** 上报展台事件到控制层（屏幕打印与右下角事件流） */
+	/** 上报展台事件到控制层 */
 	void EmitShowcaseNotice(const FString& Category, const FString& Title, const FString& Detail) const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "GESShowcase")

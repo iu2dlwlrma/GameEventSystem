@@ -22,16 +22,13 @@ void UK2Node_UnpinEvent::AllocateDefaultPins()
 {
 	Super::AllocateDefaultPins();
 
-	// Create input pins and output pins
 	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
 	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Then);
 
-	// Self pin
 	UEdGraphPin* SelfPin = CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UObject::StaticClass(), UEdGraphSchema_K2::PN_Self);
 	SelfPin->PinFriendlyName = NSLOCTEXT("GameEventNode", "Target", "Target");
 	SelfPin->PinToolTip = NSLOCTEXT("GameEventNode", "Target_Tooltip", "Target object for listening").ToString();
 
-	// Create standard event identifier pins
 	CreateEventIdentifierPins();
 }
 
@@ -69,26 +66,22 @@ void UK2Node_UnpinEvent::ExpandNode(FKismetCompilerContext& CompilerContext, UEd
 	CallFuncNode->FunctionReference.SetExternalMember(UnpinEventFunction->GetFName(), UGameEventBlueprintLibrary::StaticClass());
 	CallFuncNode->AllocateDefaultPins();
 
-	// Connect execution pins
 	UEdGraphPin* CallFuncExecPin = CallFuncNode->GetExecPin();
 	UEdGraphPin* CallFuncThenPin = CallFuncNode->GetThenPin();
 
 	CompilerContext.MovePinLinksToIntermediate(*GetExecPin(), *CallFuncExecPin);
 	CompilerContext.MovePinLinksToIntermediate(*GetThenPin(), *CallFuncThenPin);
 
-	// Connect Self pin
 	if (UEdGraphPin* CallFuncSelfPin = CallFuncNode->FindPin(WorldContextObjectParamName))
 	{
 		CompilerContext.MovePinLinksToIntermediate(*GetSelfPin(), *CallFuncSelfPin);
 	}
 
-	// Connect event name pin using base class method
 	if (UEdGraphPin* CallFuncEventNamePin = CallFuncNode->FindPin(EventNameParamName))
 	{
 		ConnectEventNameWithTagConversion(CompilerContext, SourceGraph, CallFuncEventNamePin);
 	}
 
-	// Break down original node
 	BreakAllNodeLinks();
 }
 

@@ -98,14 +98,14 @@ void FGameEventTypeManager::Initialize()
 				TArray<FString> Conflicts;
 				if (Manager->ValidateAllEventSignatures(Conflicts))
 				{
-					UE_LOG(LogGameEventNode, Display, TEXT("[GameEvent.ValidateAllSignatures] PASS - 0 conflicts across all registered events."));
+					UE_LOG(LogGameEventNode, Display, TEXT("ValidateAllSignatures: passed, conflicts=0"));
 				}
 				else
 				{
-					UE_LOG(LogGameEventNode, Error, TEXT("[GameEvent.ValidateAllSignatures] FAIL - found %d conflicting events:"), Conflicts.Num());
+					UE_LOG(LogGameEventNode, Error, TEXT("ValidateAllSignatures: failed, conflicts=%d"), Conflicts.Num());
 					for (const FString& Report : Conflicts)
 					{
-						UE_LOG(LogGameEventNode, Error, TEXT("  %s"), *Report);
+						UE_LOG(LogGameEventNode, Error, TEXT("ValidateAllSignatures: conflict detail, report=%s"), *Report);
 					}
 				}
 			}
@@ -1117,7 +1117,7 @@ bool FGameEventTypeManager::AnalyzeAndRegisterFunctionType(const FString& EventN
 		return true;
 	}
 
-	UE_LOG_GAS_WARNING(TEXT("Event[%s] - Cannot analyze function signature [%s::%s]"),
+	UE_LOG_GAS_WARNING(TEXT("signature analysis failed, event=%s class=%s func=%s"),
 	                   *EventName,
 	                   *Receiver->GetName(),
 	                   *FunctionName);
@@ -1139,7 +1139,7 @@ bool FGameEventTypeManager::AnalyzeAndRegisterNodeFunctionType(const int32 NodeU
 		return true;
 	}
 
-	UE_LOG_GAS_WARNING(TEXT("Event[%s] - Cannot analyze function signature [%s::%s]"),
+	UE_LOG_GAS_WARNING(TEXT("signature analysis failed, event=%s class=%s func=%s"),
 	                   *EventName,
 	                   *Receiver->GetName(),
 	                   *FunctionName);
@@ -1257,7 +1257,7 @@ void FGameEventTypeManager::ScanAllBlueprintEventSignatures()
 							if (FirstIt->Value != EventPair.Value)
 							{
 								UE_LOG(LogGameEventNode, Warning,
-								       TEXT("GameEvent[%s] has conflicting signatures across Blueprint assets: '%s' (%s) vs '%s' (%s)."),
+								       TEXT("ScanAllBlueprintEventSignatures: signature conflict, event=%s first_asset=%s first_sig=%s second_asset=%s second_sig=%s"),
 								       *EventPair.Key,
 								       *FirstIt->Key.ToString(), *FirstIt->Value.ToString(),
 								       *AssetKey.ToString(), *EventPair.Value.ToString());
@@ -1296,7 +1296,7 @@ void FGameEventTypeManager::ScanAllBlueprintEventSignatures()
 		StartEventTypeNotify(EventName);
 	}
 
-	UE_LOG_GAS_INFO(TEXT("Scanned AssetRegistry: indexed %d Blueprint assets with GameEvent signatures."), TaggedAssets.Num());
+	UE_LOG_GAS_INFO(TEXT("asset registry scanned, indexed_assets=%d"), TaggedAssets.Num());
 #endif
 }
 
@@ -1477,7 +1477,7 @@ void FGameEventTypeManager::UpdateAssetSignaturesLocked(
 				if (FirstIt->Value != NewPair.Value)
 				{
 					UE_LOG(LogGameEventNode, Warning,
-					       TEXT("GameEvent[%s] has conflicting signatures across Blueprint assets: '%s' (%s) vs '%s' (%s)."),
+					       TEXT("UpdateAssetSignaturesLocked: signature conflict, event=%s first_asset=%s first_sig=%s second_asset=%s second_sig=%s"),
 					       *NewPair.Key,
 					       *FirstIt->Key.ToString(), *FirstIt->Value.ToString(),
 					       *AssetKey.ToString(), *NewPair.Value.ToString());

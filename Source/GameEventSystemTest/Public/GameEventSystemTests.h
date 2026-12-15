@@ -3,143 +3,117 @@
 #include "CoreMinimal.h"
 #include "Misc/AutomationTest.h"
 
-// 前向声明
 class FGameEventManager;
 class UGameEventTestReceiver;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogGameEventSystemTest, Log, All);
 
-// ========================================
-// 测试宏定义
-// ========================================
-
-/**
- * 游戏事件测试类宏
- * 简化测试类的定义
- */
-// 使用标准的UE自动化测试宏
 #define GAME_EVENT_TEST_CLASS(TestClass, PrettyName, TestFlags) \
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(TestClass, PrettyName, TestFlags)
 
 #define BEGIN_GAME_EVENT_TEST(TestClassName) \
 	bool TestClassName::RunTest(const FString& Parameters)
 
-/**
- * 测试断言宏 - 带中文日志输出
- */
 #define GAME_EVENT_TEST_TEXT(Condition, Message) \
 	do { \
-		FString _MsgStr = TEXT(Message); \
+		const FString _MsgStr = TEXT(Message); \
 		if (!(Condition)) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败: ") TEXT(Message)); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_TEXT: failed, msg=%s"), *_MsgStr); \
 			TestTrue(_MsgStr, Condition); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 测试通过:") TEXT(Message)); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_TEXT: passed, msg=%s"), *_MsgStr); \
 		} \
 	} while(0)
 
 #define GAME_EVENT_TEST_STR(Condition, Message) \
 	do { \
-		FString _MsgStr = (Message); \
+		const FString _MsgStr = (Message); \
 		if (!(Condition)) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败: %s"), *_MsgStr); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_STR: failed, msg=%s"), *_MsgStr); \
 			TestFalse(_MsgStr, Condition); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 测试通过: %s"), *_MsgStr); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_STR: passed, msg=%s"), *_MsgStr); \
 		} \
 	} while(0)
 
 #define GAME_EVENT_TEST_EQUAL(Actual, Expected, Message, ...) \
 	do { \
 		if ((Actual) != (Expected)) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败: %s (实际值与期望值不相等)"),TEXT(Message)); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_EQUAL: failed, msg=") TEXT(Message), ##__VA_ARGS__); \
 			TestEqual(TEXT(Message), Actual, Expected); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 测试通过: ") TEXT(Message), ##__VA_ARGS__); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_EQUAL: passed, msg=") TEXT(Message), ##__VA_ARGS__); \
 		} \
 	} while(0)
 
 #define GAME_EVENT_TEST_NOT_EQUAL(Actual, Expected, Message) \
 	do { \
-		FString _MsgStr = (Message); \
 		if ((Actual) == (Expected)) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败: (实际值与期望值相等)"), TEXT(Message)); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_NOT_EQUAL: failed, msg=%s"), TEXT(Message)); \
 			TestNotEqual(TEXT(Message), Actual, Expected); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 测试通过: "), TEXT(Message)); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_NOT_EQUAL: passed, msg=%s"), TEXT(Message)); \
 		} \
 	} while(0)
 
 #define GAME_EVENT_TEST_NULL(Pointer, Message) \
 	do { \
 		if ((Pointer) != nullptr) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败:  (指针不为空)"), TEXT(Message)); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_NULL: failed, msg=%s"), TEXT(Message)); \
 			TestNull(TEXT(Message), Pointer); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 测试通过:") TEXT(Message)); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_NULL: passed, msg=%s"), TEXT(Message)); \
 		} \
 	} while(0)
 
 #define GAME_EVENT_TEST_NOT_NULL(Pointer, Format, ...) \
 	do { \
 		if ((Pointer) == nullptr) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 测试失败: %s (指针为空)"), TEXT(Format)); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_NOT_NULL: failed, msg=") TEXT(Format), ##__VA_ARGS__); \
 			TestNotNull(TEXT(Format), Pointer); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Display, TEXT("✅ 测试通过: ") TEXT(Format), ##__VA_ARGS__); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_NOT_NULL: passed, msg=") TEXT(Format), ##__VA_ARGS__); \
 		} \
 	} while(0)
 
-/**
- * 测试性能宏 - 验证执行时间是否在预期范围内
- */
 #define GAME_EVENT_TEST_PERFORMANCE(TestFunction, MaxTimeMs, Message) \
 	do { \
 		double ExecutionTime = FGameEventTestHelper::MeasureEventPerformance([&]() { TestFunction; }, 1); \
 		if (ExecutionTime > MaxTimeMs) { \
-			UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ 性能测试失败: %s (执行时间: %.3fms > 最大时间: %.3fms)"), TEXT(Message), ExecutionTime, MaxTimeMs); \
+			UE_LOG(LogGameEventSystemTest, Error, TEXT("GAME_EVENT_TEST_PERFORMANCE: failed, msg=%s elapsed_ms=%.3f max_ms=%.3f"), TEXT(Message), ExecutionTime, MaxTimeMs); \
 			return false; \
-		} else { \
-			UE_LOG(LogGameEventSystemTest, Log, TEXT("✅ 性能测试通过: %s (执行时间: %.3fms)"), TEXT(Message), ExecutionTime); \
+		} else if (UE_LOG_ACTIVE(LogGameEventSystemTest, Verbose)) { \
+			UE_LOG(LogGameEventSystemTest, Verbose, TEXT("GAME_EVENT_TEST_PERFORMANCE: passed, msg=%s elapsed_ms=%.3f"), TEXT(Message), ExecutionTime); \
 		} \
 	} while(0)
 
-/**
- * 测试日志输出宏
- */
 #define GAME_EVENT_LOG_INFO(Format, ...) \
-	UE_LOG(LogGameEventSystemTest, Log, TEXT("ℹ️ ") TEXT(Format), ##__VA_ARGS__)
+	UE_LOG(LogGameEventSystemTest, Log, TEXT(Format), ##__VA_ARGS__)
 
 #define GAME_EVENT_LOG_WARNING(Format, ...) \
-	UE_LOG(LogGameEventSystemTest, Warning, TEXT("⚠️ ") TEXT(Format), ##__VA_ARGS__)
+	UE_LOG(LogGameEventSystemTest, Warning, TEXT(Format), ##__VA_ARGS__)
 
 #define GAME_EVENT_LOG_ERROR(Format, ...) \
-	UE_LOG(LogGameEventSystemTest, Error, TEXT("❌ ") TEXT(Format), ##__VA_ARGS__)
+	UE_LOG(LogGameEventSystemTest, Error, TEXT(Format), ##__VA_ARGS__)
 
 #define GAME_EVENT_LOG_SUCCESS(Format, ...) \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT("✅ ") TEXT(Format), ##__VA_ARGS__)
+	UE_LOG(LogGameEventSystemTest, Display, TEXT(Format), ##__VA_ARGS__)
 
-/**
- * 测试分组宏
- */
 #define GAME_EVENT_TEST_GROUP_START(GroupName) \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT("")); \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT("🚀 === 开始测试组: %s ==="), TEXT(GroupName)); \
+	UE_LOG(LogGameEventSystemTest, Display, TEXT("GAME_EVENT_TEST_GROUP_START: started, group=%s"), TEXT(GroupName)); \
 	int32 GroupTestCount = 0; \
 	int32 GroupPassedCount = 0;
 
 #define GAME_EVENT_TEST_GROUP_END(GroupName) \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT("🏁 === %s 测试组完成 ==="), TEXT(GroupName)); \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT("📊 测试统计: 总计 %d 项，通过 %d 项，失败 %d 项，成功率 %.1f%%"), \
-		GroupTestCount, GroupPassedCount, GroupTestCount - GroupPassedCount, \
-		GroupTestCount > 0 ? (float(GroupPassedCount) / float(GroupTestCount) * 100.0f) : 0.0f); \
-	UE_LOG(LogGameEventSystemTest, Display, TEXT(""));
+	UE_LOG(LogGameEventSystemTest, Display, TEXT("GAME_EVENT_TEST_GROUP_END: completed, group=%s total=%d passed=%d failed=%d pass_rate=%.1f%%"), \
+		TEXT(GroupName), GroupTestCount, GroupPassedCount, GroupTestCount - GroupPassedCount, \
+		GroupTestCount > 0 ? (float(GroupPassedCount) / float(GroupTestCount) * 100.0f) : 0.0f);
 
 #define GAME_EVENT_GROUP_TEST_RESULT(bSuccess) \
 	do { \
@@ -149,13 +123,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(TestClass, PrettyName, TestFlags)
 		} \
 	} while(0)
 
-// ========================================
-// 测试辅助类和常量定义
-// ========================================
-
-/**
- * 测试常量定义
- */
+/** 自动化测试阈值与边界常量。 */
 namespace GameEventTestConstants
 {
 	// 性能测试常量
@@ -346,16 +314,12 @@ struct FGameEventTestStatistics
 	}
 };
 
-/**
- * 高级测试辅助类
- */
+/** 自动化测试辅助工具集合。 */
 class GAMEEVENTSYSTEMTEST_API FAdvancedGameEventTestHelper
 {
 public:
-	// 创建测试统计对象
 	static FGameEventTestStatistics CreateTestStatistics();
 
-	// 验证容器相等性
 	template<typename T>
 	static bool AreArraysEqual(const TArray<T>& A, const TArray<T>& B);
 
@@ -365,51 +329,37 @@ public:
 	template<typename K, typename V>
 	static bool AreMapsEqual(const TMap<K, V>& A, const TMap<K, V>& B);
 
-	// 验证嵌套容器相等性
 	static bool AreNestedArraysEqual(const TArray<TArray<int32>>& A, const TArray<TArray<int32>>& B);
 
-	// 验证浮点数相等性（带容差）
 	static bool AreFloatsEqual(float A, float B, float Tolerance = 0.0001f);
 	static bool AreDoublesEqual(double A, double B, double Tolerance = 0.000001);
 
-	// 验证向量相等性（带容差）
 	static bool AreVectorsEqual(const FVector& A, const FVector& B, float Tolerance = 0.0001f);
 	static bool AreVector2DsEqual(const FVector2D& A, const FVector2D& B, float Tolerance = 0.0001f);
 	static bool AreVector4sEqual(const FVector4& A, const FVector4& B, float Tolerance = 0.0001f);
 
-	// 验证旋转相等性（带容差）
 	static bool AreRotatorsEqual(const FRotator& A, const FRotator& B, float Tolerance = 0.0001f);
 	static bool AreQuatsEqual(const FQuat& A, const FQuat& B, float Tolerance = 0.0001f);
 
-	// 验证变换相等性（带容差）
 	static bool AreTransformsEqual(const FTransform& A, const FTransform& B, float Tolerance = 0.0001f);
 
-	// 验证颜色相等性
 	static bool AreColorsEqual(const FColor& A, const FColor& B);
 	static bool AreLinearColorsEqual(const FLinearColor& A, const FLinearColor& B, float Tolerance = 0.0001f);
 
-	// 生成测试数据
 	static FVector GenerateRandomVector();
 	static FRotator GenerateRandomRotator();
 	static FColor GenerateRandomColor();
 	static FLinearColor GenerateRandomLinearColor();
 	static FTransform GenerateRandomTransform();
 
-	// 边界值测试数据生成
 	static TArray<int32> GetBoundaryIntegers();
 	static TArray<float> GetBoundaryFloats();
 	static TArray<double> GetBoundaryDoubles();
 
-	// 压力测试辅助
 	static bool RunConcurrentStressTest(TFunction<void()> TestFunction, int32 ConcurrentThreads, int32 IterationsPerThread);
 
-	// 内存泄漏检测辅助
 	static void CheckMemoryLeaks(TFunction<void()> TestFunction);
 };
-
-// ========================================
-// 模板函数实现
-// ========================================
 
 template<typename T>
 bool FAdvancedGameEventTestHelper::AreArraysEqual(const TArray<T>& A, const TArray<T>& B)

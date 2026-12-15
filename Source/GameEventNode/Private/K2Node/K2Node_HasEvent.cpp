@@ -22,7 +22,6 @@ void UK2Node_HasEvent::AllocateDefaultPins()
 	SelfPin->PinFriendlyName = NSLOCTEXT("GameEventNode", "Target", "Target");
 	SelfPin->PinToolTip = NSLOCTEXT("GameEventNode", "Target_Tooltip", "Target object for listening").ToString();
 
-	// Return value pin
 	UEdGraphPin* ReturnValuePin = CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Boolean, FK2Node_HasEventPinName::ReturnValuePinName);
 	ReturnValuePin->PinFriendlyName = NSLOCTEXT("GameEventNode", "HasEvent_ReturnValue", "Event Exists");
 	ReturnValuePin->PinToolTip = NSLOCTEXT("GameEventNode", "HasEvent_ReturnValue_Tooltip", "Whether the event exists").ToString();

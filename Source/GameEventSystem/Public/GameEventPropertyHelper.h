@@ -289,7 +289,7 @@ struct TPropertyMatcher
 					const UClass* ExpectedClass = RawObjType::StaticClass();
 					if constexpr (bStrictLayout)
 					{
-						// 容器元素按指针类型强转拷贝，必须要求 UClass 完全一致或父类容纳子类
+						// 容器元素按指针类型强转拷贝，要求 UClass 严格一致
 						return ObjProp->PropertyClass == ExpectedClass;
 					}
 					else
@@ -429,13 +429,13 @@ private:
 			const FProperty* Prop = Ctx.Property.Get();
 			if (!Prop || !Ctx.PropertyPtr)
 			{
-				GES_LOG_ERROR(TEXT("LambdaListener - Parameter[%zu] has invalid FPropertyContext, aborting callback."), Indices);
+				GES_LOG_ERROR(TEXT("lambda callback aborted, reason=invalid_context index=%zu"), Indices);
 				bAllValid = false;
 				return;
 			}
 			if (!TPropertyMatcher<Args>::DoesMatchProperty(Prop))
 			{
-				GES_LOG_ERROR(TEXT("LambdaListener - Parameter[%zu] type mismatch: expected %s, got %s. Aborting callback."),
+				GES_LOG_ERROR(TEXT("lambda callback aborted, type mismatch, index=%zu expected=%s actual=%s"),
 				              Indices,
 				              GetPropertyNameForType<Args>(),
 				              *Prop->GetCPPType());
@@ -885,7 +885,7 @@ auto FGameEventPropertyHelper::CreatePropertyWrapper(Lambda&& InLambda)
 		{
 			if (PropertyContexts.Num() != 0)
 			{
-				GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected 0, got %d"), PropertyContexts.Num());
+				GES_LOG_WARNING(TEXT("lambda parameter count mismatch, expected=0 actual=%d"), PropertyContexts.Num());
 				return;
 			}
 			InLambda();
@@ -895,7 +895,7 @@ auto FGameEventPropertyHelper::CreatePropertyWrapper(Lambda&& InLambda)
 		{
 			if (PropertyContexts.Num() != static_cast<int32>(ParamCount))
 			{
-				GES_LOG_WARNING(TEXT("CreatePropertyWrapper - Parameter count mismatch: expected %zu, got %d"),
+				GES_LOG_WARNING(TEXT("lambda parameter count mismatch, expected=%zu actual=%d"),
 				                ParamCount,
 				                PropertyContexts.Num());
 				return;

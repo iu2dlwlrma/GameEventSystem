@@ -12,9 +12,6 @@
 
 namespace GESShowcaseConst
 {
-	/** 屏幕左上角单条简明提示的显示时长（秒） */
-	static constexpr float SCREEN_PRINT_DURATION_SEC = 3.5f;
-
 	/** 0..9999 的等差数列理论校验和，用于数学证明 10,000 次载荷无一丢失或重复 */
 	static constexpr int64 EXPECTED_10K_CHECKSUM = 49995000LL;
 }
@@ -657,7 +654,7 @@ void UGESShowcaseController::ReportActionResult(
 	const FString& VerifyDetail,
 	const FLinearColor& AccentColor,
 	float ProgressRatio,
-	bool bPrintToScreen)
+	bool /*bPrintToScreen*/)
 {
 	LastResult.Status = Status;
 	LastResult.ProgressRatio = FMath::Clamp(ProgressRatio, 0.0f, 1.0f);
@@ -673,13 +670,8 @@ void UGESShowcaseController::ReportActionResult(
 
 	if (Status != EGESShowcaseRunStatus::Running)
 	{
-		UE_LOG(LogGESRuntimeTest, Display, TEXT("[GES][%s] %s (%s) -> %s"), TagStr, *FeatureTitle, *ApiUsed, *VerifyDetail);
-	}
-
-	if (bPrintToScreen && GEngine)
-	{
-		const FString ScreenMsg = FString::Printf(TEXT("[%s] %s | %s"), TagStr, *FeatureTitle, *VerifyDetail);
-		GEngine->AddOnScreenDebugMessage(9001, GESShowcaseConst::SCREEN_PRINT_DURATION_SEC, AccentColor.ToFColor(true), ScreenMsg);
+		UE_LOG(LogGESRuntimeTest, Log, TEXT("ReportActionResult: completed, status=%s feature=%s api=%s detail=%s"),
+		       TagStr, *FeatureTitle, *ApiUsed, *VerifyDetail);
 	}
 
 	OnStateChanged.Broadcast();
@@ -700,13 +692,14 @@ void UGESShowcaseController::PulseAllBoothsWave(const FLinearColor& WaveColor, c
 
 void UGESShowcaseController::HandleBoothNotification(const FString& Category, const FString& Title, const FString& Detail)
 {
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("[GES][展台回调][%s] %s -> %s"), *Category, *Title, *Detail);
+	if (UE_LOG_ACTIVE(LogGESRuntimeTest, Verbose))
+	{
+		UE_LOG(LogGESRuntimeTest, Verbose, TEXT("HandleBoothNotification: notified, category=%s title=%s detail=%s"),
+		       *Category, *Title, *Detail);
+	}
 }
 
-// ============================================================================
 // Tab 0：基础派发
-// ============================================================================
-
 void UGESShowcaseController::ExecTargetBroadcast()
 {
 	++TargetSeq;
@@ -863,10 +856,7 @@ void UGESShowcaseController::ExecCoreDuplicateGuard()
 		TEXT("重复监听注册自动去重校验"), TEXT("AddListenerFunction × 3 -> GetEventListenerCount"), Detail, FLinearColor(0.66f, 0.34f, 0.98f, 1.0f));
 }
 
-// ============================================================================
 // Tab 1：监听管理
-// ============================================================================
-
 void UGESShowcaseController::ExecTargetToggleListen(int32 PillarIndex)
 {
 	if (!TargetPillars.IsValidIndex(PillarIndex - 1)) return;
@@ -943,10 +933,7 @@ void UGESShowcaseController::ExecListenerGCAutoClean()
 		TEXT("陈旧 GC 接收者自动安全清理"), TEXT("CollectGarbage + SendEvent 自动剔除失效弱引用"), Detail, FLinearColor(0.14f, 0.85f, 0.95f, 1.0f));
 }
 
-// ============================================================================
 // Tab 2：Pinned 粘性
-// ============================================================================
-
 void UGESShowcaseController::ExecPinnedSend(bool bOverwrite)
 {
 	if (!IsValid(PinnedBooth)) return;
@@ -1015,10 +1002,7 @@ void UGESShowcaseController::ExecPinnedClearCubes()
 		FLinearColor(0.88f, 0.34f, 0.36f, 1.0f));
 }
 
-// ============================================================================
 // Tab 3：基础与数学
-// ============================================================================
-
 void UGESShowcaseController::ExecDataNumericExtremes()
 {
 	TSharedPtr<FGameEventManager> Manager = FGameEventManager::Get(this);
@@ -1181,10 +1165,7 @@ void UGESShowcaseController::ExecDataObjectPolyAndSoft()
 		FLinearColor(0.96f, 0.52f, 0.18f, 1.0f));
 }
 
-// ============================================================================
 // Tab 4：容器与结构体
-// ============================================================================
-
 void UGESShowcaseController::ExecDataArrayBars()
 {
 	TArray<int32> Arr;
@@ -1362,10 +1343,7 @@ void UGESShowcaseController::ExecDataConvertTo14()
 		TEXT("UGameEventBlueprintLibrary ConvertTo* 校验完成"), TEXT("ConvertToBool/Byte/Int/Int64/Float/Double/Str/Name/Text"), Detail, FLinearColor(0.14f, 0.85f, 0.95f, 1.0f));
 }
 
-// ============================================================================
 // Tab 5：蓝图 K2 节点
-// ============================================================================
-
 void UGESShowcaseController::ExecK2FuncMultiParam()
 {
 	if (!IsValid(K2Booth)) return;
@@ -1627,10 +1605,7 @@ void UGESShowcaseController::ExecK2MultiBPRelayPinned()
 		Summary, FLinearColor(0.68f, 0.36f, 0.96f, 1.0f));
 }
 
-// ============================================================================
 // Tab 6：跨层互通
-// ============================================================================
-
 void UGESShowcaseController::ExecCrossCppToBPFuncPrim()
 {
 	if (!CrossLayerBPClass) return;
@@ -1848,10 +1823,7 @@ void UGESShowcaseController::ExecCrossBPToCppPinned()
 		TEXT("BP -> C++（蓝图 Pinned 粘性秒收）"), TEXT("BP SendEvent(bPinned=true) -> C++ Late Lambda"), Detail, FLinearColor(0.98f, 0.78f, 0.16f, 1.0f));
 }
 
-// ============================================================================
 // Tab 7：压测与安全
-// ============================================================================
-
 void UGESShowcaseController::ExecStress10kStreamingStart()
 {
 	StopStreamingStressIfActive();

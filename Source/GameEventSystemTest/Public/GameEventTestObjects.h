@@ -6,13 +6,7 @@
 #include <atomic>
 #include "GameEventTestObjects.generated.h"
 
-// ========================================
-// 测试用枚举类型定义
-// ========================================
-
-/**
- * 基础枚举类型 - 用于常见枚举测试
- */
+/** 基础测试枚举。 */
 UENUM(BlueprintType)
 enum class ETestEnum : uint8
 {
@@ -99,15 +93,7 @@ enum class ENonBlueprintEnum64 : uint64
 	Option3 = 45554444
 };
 
-
-
-// ========================================
-// 测试用结构体定义
-// ========================================
-
-/**
- * 简单测试结构体
- */
+/** 简单测试结构体。 */
 USTRUCT(BlueprintType)
 struct GAMEEVENTSYSTEMTEST_API FSimpleTestStruct
 {
@@ -256,13 +242,7 @@ struct GAMEEVENTSYSTEMTEST_API FNestedContainerStruct
 	}
 };
 
-// ========================================
-// 测试用类定义
-// ========================================
-
-/**
- * 基础测试接收器类
- */
+/** 自动化测试事件接收器，记录最近一次回调载荷与接收次数。 */
 UCLASS(BlueprintType)
 class GAMEEVENTSYSTEMTEST_API UGameEventTestReceiver : public UObject
 {
@@ -271,17 +251,13 @@ class GAMEEVENTSYSTEMTEST_API UGameEventTestReceiver : public UObject
 public:
 	UGameEventTestReceiver();
 
-	// 重置测试状态
 	void ResetTestState();
 
-	// 事件接收计数器
 	UPROPERTY(BlueprintReadOnly)
 	int32 EventReceivedCount = 0;
 
-	// 原子计数器 - 用于多线程测试
 	std::atomic<int32> AtomicEventCount{0};
 
-	// 最后接收到的数据
 	UPROPERTY(BlueprintReadOnly)
 	FString LastReceivedString;
 
@@ -290,10 +266,6 @@ public:
 
 	UPROPERTY(BlueprintReadOnly)
 	float LastReceivedFloat = 0.0f;
-
-	// ========================================
-	// 基础类型事件处理函数
-	// ========================================
 
 	UFUNCTION()
 	void OnBoolEvent(bool bValue);
@@ -328,10 +300,6 @@ public:
 	UFUNCTION()
 	void OnDoubleEvent(double Value);
 
-	// ========================================
-	// 字符串类型事件处理函数
-	// ========================================
-
 	UFUNCTION()
 	void OnStringEvent(const FString& Value);
 
@@ -340,10 +308,6 @@ public:
 
 	UFUNCTION()
 	void OnTextEvent(const FText& Value);
-
-	// ========================================
-	// 数学类型事件处理函数
-	// ========================================
 
 	UFUNCTION()
 	void OnVectorEvent(const FVector& Value);
@@ -369,10 +333,6 @@ public:
 	UFUNCTION()
 	void OnLinearColorEvent(const FLinearColor& Value);
 
-	// ========================================
-	// 自定义类型事件处理函数
-	// ========================================
-
 	UFUNCTION()
 	void OnEnumEvent(ETestEnum Value);
 
@@ -394,10 +354,6 @@ public:
 	UFUNCTION()
 	void OnNestedStructEvent(const FNestedContainerStruct& Value);
 
-	// ========================================
-	// 容器类型事件处理函数
-	// ========================================
-
 	UFUNCTION()
 	void OnIntArrayEvent(const TArray<int32>& Values);
 
@@ -413,10 +369,6 @@ public:
 	UFUNCTION()
 	void OnIntToFloatMapEvent(const TMap<int32, float>& Values);
 
-	// ========================================
-	// 嵌套容器类型事件处理函数
-	// ========================================
-
 	void OnNestedIntArrayEvent(const TArray<TArray<int32>>& Values);
 
 	void OnStringToFloatArrayMapEvent(const TMap<FString, TArray<float>>& Values);
@@ -424,26 +376,14 @@ public:
 	UFUNCTION()
 	void OnStructArrayEvent(const TArray<FSimpleTestStruct>& Values);
 
-	// ========================================
-	// 多参数事件处理函数
-	// ========================================
-
 	UFUNCTION()
 	void OnMultiParamEvent(int32 IntValue, const FString& StringValue, bool bBoolValue);
 
 	UFUNCTION()
 	void OnComplexMultiParamEvent(const FVector& Position, EGameEventPriority Priority, const TArray<int32>& Values);
 
-	// ========================================
-	// 无参数事件处理函数
-	// ========================================
-
 	UFUNCTION()
 	void OnSimpleEvent();
-
-	// ========================================
-	// 边界情况处理函数
-	// ========================================
 
 	UFUNCTION()
 	void OnBoundaryEnumEvent(EBoundaryEnum Value);
@@ -451,11 +391,6 @@ public:
 	UFUNCTION()
 	void OnNonBlueprintEnumEvent(ENonBlueprintEnum Value);
 
-	// ========================================
-	// 测试辅助变量
-	// ========================================
-
-	// 用于存储各种类型的最后接收值
 	bool LastBoolValue = false;
 	int8 LastInt8Value = 0;
 	uint8 LastUInt8Value = 0;
@@ -551,54 +486,30 @@ public:
 	}
 };
 
-// ========================================
-// 测试辅助类和宏定义
-// ========================================
-
-/**
- * 测试辅助功能类
- */
+/** 自动化测试环境与数据构造辅助类。 */
 class GAMEEVENTSYSTEMTEST_API FGameEventTestHelper
 {
 public:
-	// 创建测试接收器
 	static UGameEventTestReceiver* CreateTestReceiver(UObject* Outer = nullptr);
-
-	// 创建复杂测试对象
 	static UComplexTestObject* CreateComplexTestObject(UObject* Outer = nullptr);
-
-	// 创建测试世界上下文
 	static UObject* CreateTestWorldContext();
-
-	// 清理测试环境
 	static void CleanupTestEnvironment();
 
-	// 验证事件是否被接收
 	static bool VerifyEventReceived(UGameEventTestReceiver* Receiver, int32 ExpectedCount = 1);
-
-	// 等待事件处理完成
 	static void WaitForEventProcessing(float MaxWaitTime = 0.1f);
-
-	// 性能测试辅助函数
 	static double MeasureEventPerformance(TFunction<void()> TestFunction, int32 Iterations = 1000);
 
-	// 创建测试数据辅助函数
 	static FSimpleTestStruct CreateTestSimpleStruct(int32 IntValue, const FString& StringValue, bool bBoolValue);
 	static FComplexTestStruct CreateTestComplexStruct(int32 Id, const FString& Name, EGameEventPriority Priority);
 	static FNestedContainerStruct CreateTestNestedStruct();
 
-	// 验证数据相等性
 	static bool AreEqual(const FSimpleTestStruct& A, const FSimpleTestStruct& B);
 	static bool AreEqual(const FComplexTestStruct& A, const FComplexTestStruct& B);
 
-	// 生成随机测试数据
 	static TArray<int32> GenerateRandomIntArray(int32 Size = 10);
 	static TArray<FString> GenerateRandomStringArray(int32 Size = 5);
 	static TMap<FString, int32> GenerateRandomStringToIntMap(int32 Size = 5);
 
-	// 多线程测试辅助
 	static void RunMultiThreadTest(TFunction<void()> TestFunction, int32 ThreadCount = 4, int32 IterationsPerThread = 25);
-
-	// 压力测试辅助
 	static bool RunStressTest(TFunction<void()> TestFunction, int32 TotalIterations = 10000, float MaxTimeSeconds = 10.0f);
 }; 

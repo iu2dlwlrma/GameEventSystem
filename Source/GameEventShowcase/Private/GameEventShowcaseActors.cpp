@@ -32,10 +32,6 @@ namespace GESShowcaseMat
 	static const TCHAR* DefaultShowcaseMaterialPath = TEXT("/GameEventSystem/Test/Materials/M_ShowcaseSurface.M_ShowcaseSurface");
 }
 
-// ============================================================================
-// AGESShowcaseBoothBase
-// ============================================================================
-
 AGESShowcaseBoothBase::AGESShowcaseBoothBase()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -244,10 +240,7 @@ void AGESShowcaseBoothBase::EmitShowcaseNotice(const FString& Category, const FS
 	}
 }
 
-// ============================================================================
-// AGESShowcaseTargetPillarActor（展台 1：SpecificTarget 与监听生命周期柱）
-// ============================================================================
-
+// 展台 1：SpecificTarget 与监听生命周期柱
 AGESShowcaseTargetPillarActor::AGESShowcaseTargetPillarActor()
 {
 	BoothTitle = TEXT("Target Pillar");
@@ -376,10 +369,7 @@ void AGESShowcaseTargetPillarActor::RefreshListeningIndicator()
 	}
 }
 
-// ============================================================================
-// AGESShowcaseLateListenerActor（展台 2 晚加入监听方块）
-// ============================================================================
-
+// 展台 2：晚加入监听方块
 AGESShowcaseLateListenerActor::AGESShowcaseLateListenerActor()
 {
 	BoothTitle = TEXT("Late Listener");
@@ -450,10 +440,7 @@ void AGESShowcaseLateListenerActor::OnPinnedDemoReceived(const FString& Message,
 		FString::Printf(TEXT("Message=%s, ObjId=%d"), *Message, ObjId));
 }
 
-// ============================================================================
-// AGESShowcasePinnedBoothActor（展台 2：Pinned 与 GC 展台）
-// ============================================================================
-
+// 展台 2：Pinned 与 GC 展台
 AGESShowcasePinnedBoothActor::AGESShowcasePinnedBoothActor()
 {
 	BoothTitle = TEXT("2. Pinned & GC");
@@ -614,10 +601,7 @@ void AGESShowcasePinnedBoothActor::ClearSpawnedCubes()
 	SpawnedCubes.Empty();
 }
 
-// ============================================================================
-// AGESShowcaseReactorActor（展台 3：数学变换、颜色与全基础数据类型反应器）
-// ============================================================================
-
+// 展台 3：数学变换、颜色与全基础数据类型反应器
 AGESShowcaseReactorActor::AGESShowcaseReactorActor()
 {
 	BoothTitle = TEXT("3. Transform & Types");
@@ -755,10 +739,7 @@ void AGESShowcaseReactorActor::OnObjectPolyDemo(UGESTestObject* Obj, UClass* Cls
 		FString::Printf(TEXT("Obj=%s, Class=%s, Soft=%s"), *ObjDesc, *ClsDesc, *SoftObj.ToSoftObjectPath().GetAssetName()));
 }
 
-// ============================================================================
-// AGESShowcaseContainerBoothActor（展台 4：容器与结构体 3D 可视化展台）
-// ============================================================================
-
+// 展台 4：容器与结构体 3D 可视化展台
 AGESShowcaseContainerBoothActor::AGESShowcaseContainerBoothActor()
 {
 	BoothTitle = TEXT("4. Containers & Struct");
@@ -961,10 +942,7 @@ void AGESShowcaseContainerBoothActor::OnComplexStructEvent(const FGESComplexStru
 	EmitShowcaseNotice(TEXT("全数据结构"), TEXT("复杂结构体 FGESComplexStruct"), Summary);
 }
 
-// ============================================================================
-// AGESShowcaseK2BoothActor（展台 5：蓝图 K2 节点交互演示展台）
-// ============================================================================
-
+// 展台 5：蓝图 K2 节点交互演示展台
 AGESShowcaseK2BoothActor::AGESShowcaseK2BoothActor()
 {
 	BoothTitle = TEXT("5. Blueprint K2 Nodes");
@@ -1035,10 +1013,7 @@ void AGESShowcaseK2BoothActor::ToggleK2Listening()
 	}
 }
 
-// ============================================================================
-// AGESShowcaseCrossLayerBoothActor（展台 6：C++ <-> Blueprint 跨层双塔展台）
-// ============================================================================
-
+// 展台 6：C++ <-> Blueprint 跨层双塔展台
 AGESShowcaseCrossLayerBoothActor::AGESShowcaseCrossLayerBoothActor()
 {
 	BoothTitle = TEXT("6. C++ <-> BP Bridge");

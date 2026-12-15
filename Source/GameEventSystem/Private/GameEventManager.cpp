@@ -137,7 +137,7 @@ void FGameEventManager::CleanupForWorld(const UWorld* World)
 
 	if (RemovedListeners > 0 || UnpinnedEvents > 0)
 	{
-		GES_LOG(TEXT("CleanupForWorld[%s] - removed %d listeners, unpinned %d level-scoped events"),
+		GES_LOG(TEXT("world cleaned, world=%s removed_listeners=%d unpinned_events=%d"),
 		        *World->GetName(), RemovedListeners, UnpinnedEvents);
 	}
 }
@@ -282,7 +282,7 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 {
 	if (!Function)
 	{
-		GES_LOG_ERROR(TEXT("ValidateFunctionParameters - Function is null"));
+		GES_LOG_ERROR(TEXT("validation failed, reason=null_function"));
 		return false;
 	}
 
@@ -293,7 +293,7 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 	const int32 ProvidedCount = PropertyContexts.Num();
 	if (ProvidedCount != ExpectedCount)
 	{
-		GES_LOG_WARNING(TEXT("Function[%s] - Parameter count mismatch: expected %d, got %d"),
+		GES_LOG_WARNING(TEXT("parameter count mismatch, func=%s expected=%d actual=%d"),
 		                *Function->GetName(), ExpectedCount, ProvidedCount);
 		return false;
 	}
@@ -304,7 +304,7 @@ bool FGameEventManager::ValidateFunctionParameters(const UFunction* Function, co
 		const FProperty* ProvidedProp = PropertyContexts[i].Property.Get();
 		if (!IsParameterCompatible(ExpectedProp, ProvidedProp))
 		{
-			GES_LOG_WARNING(TEXT("Function[%s] - Parameter[%d] ('%s') type mismatch: expected '%s', got '%s'"),
+			GES_LOG_WARNING(TEXT("parameter type mismatch, func=%s index=%d param=%s expected=%s actual=%s"),
 			                *Function->GetName(),
 			                i,
 			                ExpectedProp ? *ExpectedProp->GetName() : TEXT("Null"),
@@ -424,13 +424,13 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 {
 	if (!EventId.IsValid())
 	{
-		GES_LOG_ERROR(TEXT("AddListener - EventId is invalid"));
+		GES_LOG_ERROR(TEXT("listener rejected, reason=invalid_event_id"));
 		return;
 	}
 
 	if (!Listener.Receiver.IsValid())
 	{
-		GES_LOG_ERROR(TEXT("Event[%s] - Receiver object is invalid"), *EventId.GetName());
+		GES_LOG_ERROR(TEXT("listener rejected, reason=invalid_receiver event=%s"), *EventId.GetName());
 		return;
 	}
 
@@ -443,7 +443,7 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 
 		if (!NewListener.IsBoundToDelegate() && !NewListener.IsBoundToLambda() && !NewListener.LinkFunction())
 		{
-			GES_LOG_ERROR(TEXT("Event[%s] - Cannot link function: %s"), *EventId.GetName(), *NewListener.ToString());
+			GES_LOG_ERROR(TEXT("listener rejected, reason=link_failed event=%s listener=%s"), *EventId.GetName(), *NewListener.ToString());
 			return;
 		}
 
@@ -455,7 +455,7 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 		FEventContext& TargetEvent = EventMap[EventId];
 		if (TargetEvent.Listeners.Contains(NewListener))
 		{
-			GES_LOG_WARNING(TEXT("Event[%s] - Duplicate listener ignored: %s"), *EventId.GetName(), *NewListener.ToString());
+			GES_LOG_WARNING(TEXT("duplicate listener ignored, event=%s listener=%s"), *EventId.GetName(), *NewListener.ToString());
 			return;
 		}
 
@@ -495,7 +495,7 @@ void FGameEventManager::AddListener(const FEventId& EventId, const FListenerCont
 		else
 		{
 			SendEventInternal(Snapshot);
-			GES_LOG_VERY_VERBOSE(TEXT("Event[%s] - Pinned replay -> %s"), *EventId.GetName(), *Snapshot.ToDebugString());
+			GES_LOG_VERY_VERBOSE(TEXT("pinned replayed, event=%s target=%s"), *EventId.GetName(), *Snapshot.ToDebugString());
 		}
 	}
 }
@@ -504,7 +504,7 @@ void FGameEventManager::AddListenerFunction(const FEventId& EventId, UObject* Re
 {
 	if (!Receiver || FunctionName.IsEmpty())
 	{
-		GES_LOG_WARNING(TEXT("Event[%s] - AddListenerFunction invalid receiver or function name"), *EventId.GetName());
+		GES_LOG_WARNING(TEXT("listener rejected, reason=invalid_args event=%s"), *EventId.GetName());
 		return;
 	}
 
@@ -513,7 +513,7 @@ void FGameEventManager::AddListenerFunction(const FEventId& EventId, UObject* Re
 	Listener.FunctionName = FunctionName;
 	if (!Listener.LinkFunction())
 	{
-		GES_LOG_WARNING(TEXT("Event[%s] - Function '%s' not found on '%s'"),
+		GES_LOG_WARNING(TEXT("listener rejected, reason=function_not_found event=%s func=%s class=%s"),
 		                *EventId.GetName(), *FunctionName, *Receiver->GetClass()->GetName());
 		return;
 	}
@@ -718,7 +718,7 @@ bool FGameEventManager::DispatchEventInternal(const FEventId& EventId, UObject* 
 		else
 		{
 			SendEventInternal(Listener);
-			GES_LOG_VERY_VERBOSE(TEXT("Event[%s] - Triggered -> %s"), *EventId.GetName(), *Listener.ToDebugString());
+			GES_LOG_VERY_VERBOSE(TEXT("dispatched, event=%s target=%s"), *EventId.GetName(), *Listener.ToDebugString());
 		}
 	}
 
@@ -755,21 +755,21 @@ void FGameEventManager::SendPropertyEvent(const FDispatchListenerSnapshot& Liste
 	if (UFunction* Func = Listener.Function.Get())
 	{
 		SendFunctionEvent(Listener.Receiver.Get(), Func, PropertyContexts);
-		GES_LOG_VERY_VERBOSE(TEXT("Event[%s] - Triggered -> %s"), *EventId.GetName(), *Listener.ToDebugString());
+		GES_LOG_VERY_VERBOSE(TEXT("dispatched, event=%s target=%s"), *EventId.GetName(), *Listener.ToDebugString());
 		return;
 	}
 
 	if (Listener.LambdaFunction.IsValid())
 	{
 		(*Listener.LambdaFunction)(PropertyContexts);
-		GES_LOG_VERY_VERBOSE(TEXT("Event[%s] - Triggered -> %s"), *EventId.GetName(), *Listener.ToDebugString());
+		GES_LOG_VERY_VERBOSE(TEXT("dispatched, event=%s target=%s"), *EventId.GetName(), *Listener.ToDebugString());
 		return;
 	}
 
 	if (Listener.PropertyDelegate.IsBound())
 	{
 		Listener.PropertyDelegate.Execute(PropertyContexts);
-		GES_LOG_VERY_VERBOSE(TEXT("Event[%s] - Triggered -> %s"), *EventId.GetName(), *Listener.ToDebugString());
+		GES_LOG_VERY_VERBOSE(TEXT("dispatched, event=%s target=%s"), *EventId.GetName(), *Listener.ToDebugString());
 	}
 }
 

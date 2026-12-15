@@ -11,7 +11,7 @@ class SScrollBox;
 class SBorder;
 class SProgressBar;
 
-/** GameEventSystem 3D 交互演示控制台 HUD：右侧 460px 细分功能面板 + 左上极简状态条（已移除右下角日志框，保留完整 3D 展示视野） */
+/** GameEventSystem 3D 交互演示控制台 HUD：右侧 460px 细分功能面板与左上极简状态条 */
 UCLASS(Blueprintable, BlueprintType)
 class GAMEEVENTSHOWCASE_API UGESTestWidget : public UUserWidget
 {

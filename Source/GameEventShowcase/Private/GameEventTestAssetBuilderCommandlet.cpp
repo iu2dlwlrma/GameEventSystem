@@ -108,11 +108,11 @@ namespace GESAssetBuilder
 		const bool bSaved = UPackage::SavePackage(Package, Asset, *Filename, SaveArgs);
 		if (!bSaved)
 		{
-			UE_LOG(LogGESRuntimeTest, Error, TEXT("保存资产失败: %s -> %s"), *Package->GetName(), *Filename);
+			UE_LOG(LogGESRuntimeTest, Error, TEXT("SaveAssetPackage: save failed, package=%s file=%s"), *Package->GetName(), *Filename);
 		}
 		else
 		{
-			UE_LOG(LogGESRuntimeTest, Display, TEXT("已保存资产: %s"), *Filename);
+			UE_LOG(LogGESRuntimeTest, Display, TEXT("SaveAssetPackage: saved, file=%s"), *Filename);
 		}
 		return bSaved;
 	}
@@ -128,18 +128,19 @@ namespace GESAssetBuilder
 		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &Results);
 		if (Results.NumErrors > 0 || Results.NumWarnings > 0 || Blueprint->Status == BS_Error)
 		{
-			UE_LOG(LogGESRuntimeTest, Error, TEXT("蓝图 [%s] 编译失败，错误数=%d，警告数=%d"),
+			UE_LOG(LogGESRuntimeTest, Error, TEXT("CompileAndVerifyBlueprint: compile failed, bp=%s errors=%d warnings=%d"),
 			       *Blueprint->GetName(), Results.NumErrors, Results.NumWarnings);
 			for (const TSharedRef<FTokenizedMessage>& Msg : Results.Messages)
 			{
 				if (Msg->GetSeverity() == EMessageSeverity::Error || Msg->GetSeverity() == EMessageSeverity::Warning)
 				{
-					UE_LOG(LogGESRuntimeTest, Error, TEXT("  [%s] %s"), *Blueprint->GetName(), *Msg->ToText().ToString());
+					UE_LOG(LogGESRuntimeTest, Error, TEXT("CompileAndVerifyBlueprint: diagnostic, bp=%s msg=%s"),
+					       *Blueprint->GetName(), *Msg->ToText().ToString());
 				}
 			}
 			return false;
 		}
-		UE_LOG(LogGESRuntimeTest, Display, TEXT("蓝图 [%s] 编译成功（错误=0，警告=0）"), *Blueprint->GetName());
+		UE_LOG(LogGESRuntimeTest, Display, TEXT("CompileAndVerifyBlueprint: compiled, bp=%s errors=0 warnings=0"), *Blueprint->GetName());
 		return true;
 	}
 
@@ -376,7 +377,7 @@ namespace GESAssetBuilder
 			UEdGraphPin* ParamPin = Node->FindPin(ParamPinName);
 			if (!ParamPin)
 			{
-				UE_LOG(LogGESRuntimeTest, Error, TEXT("SendEvent[%s] 缺少参数引脚 %s"), *EventNameOrTag, *ParamPinName.ToString());
+				UE_LOG(LogGESRuntimeTest, Error, TEXT("AppendSendEvent: missing param pin, event=%s pin=%s"), *EventNameOrTag, *ParamPinName.ToString());
 				continue;
 			}
 			if (SourcePins.IsValidIndex(i) && SourcePins[i] != nullptr)
@@ -1607,7 +1608,7 @@ namespace GESAssetBuilder
 		if (!FGameEventTypeManager::Get()->IsEventRegistered(TEXT("MultiBP.Broadcast")) ||
 		    !FGameEventTypeManager::Get()->IsEventRegistered(TEXT("MultiBP.Pinned")))
 		{
-			UE_LOG(LogGESRuntimeTest, Error, TEXT("跨蓝图 AssetRegistry 标签恢复失败：缺少 MultiBP.Broadcast 或 MultiBP.Pinned 签名"));
+			UE_LOG(LogGESRuntimeTest, Error, TEXT("BuildMultiBPSenderBlueprint: tag restore failed, missing=MultiBP.Broadcast|MultiBP.Pinned"));
 			return nullptr;
 		}
 
@@ -1711,7 +1712,7 @@ namespace GESAssetBuilder
 			UWorld::StaticClass(), Pkg, TEXT("L_GameEventTest"), RF_Public | RF_Standalone, nullptr, GWarn));
 		if (!NewWorld)
 		{
-			UE_LOG(LogGESRuntimeTest, Error, TEXT("创建测试关卡 UWorld 失败"));
+			UE_LOG(LogGESRuntimeTest, Error, TEXT("BuildTestLevel: world creation failed, map=L_GameEventTest"));
 			return false;
 		}
 
@@ -1841,7 +1842,7 @@ UGameEventTestAssetBuilderCommandlet::UGameEventTestAssetBuilderCommandlet()
 int32 UGameEventTestAssetBuilderCommandlet::Main(const FString& Params)
 {
 #if WITH_EDITOR
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("=== 开始程序化构建 GameEventSystem 3D 交互案例与测试资产 ==="));
+	UE_LOG(LogGESRuntimeTest, Display, TEXT("Main: asset build started, target=GameEventShowcase"));
 
 	UMaterial* ShowcaseMat = GESAssetBuilder::BuildShowcaseMaterial();
 	UMaterialInstanceConstant* StageDarkMat = ShowcaseMat ? GESAssetBuilder::BuildShowcaseStageDarkMaterial(ShowcaseMat) : nullptr;
@@ -1849,7 +1850,8 @@ int32 UGameEventTestAssetBuilderCommandlet::Main(const FString& Params)
 	UUserDefinedStruct* UserStruct = GESAssetBuilder::BuildUserDefinedStruct();
 	if (!ShowcaseMat || !StageDarkMat || !UserEnum || !UserStruct)
 	{
-		UE_LOG(LogGESRuntimeTest, Error, TEXT("创建演示材质、蓝图枚举或结构体失败"));
+		UE_LOG(LogGESRuntimeTest, Error, TEXT("Main: base asset creation failed, mat=%d dark_mat=%d enum=%d struct=%d"),
+		       ShowcaseMat ? 1 : 0, StageDarkMat ? 1 : 0, UserEnum ? 1 : 0, UserStruct ? 1 : 0);
 		return 1;
 	}
 
@@ -1865,7 +1867,10 @@ int32 UGameEventTestAssetBuilderCommandlet::Main(const FString& Params)
 
 	if (!FuncBP || !DelBP || !CrossBP || !MultiListenerBBP || !MultiListenerABP || !MultiListenerCBP || !MultiSenderBP || !K2BoothBP || !HUDBP)
 	{
-		UE_LOG(LogGESRuntimeTest, Error, TEXT("构建测试蓝图、跨多蓝图资产、K2 演示展台蓝图或 HUD 失败"));
+		UE_LOG(LogGESRuntimeTest, Error, TEXT("Main: blueprint build failed, func=%d del=%d cross=%d multi_a=%d multi_b=%d multi_c=%d multi_s=%d k2_booth=%d hud=%d"),
+		       FuncBP ? 1 : 0, DelBP ? 1 : 0, CrossBP ? 1 : 0, MultiListenerABP ? 1 : 0,
+		       MultiListenerBBP ? 1 : 0, MultiListenerCBP ? 1 : 0, MultiSenderBP ? 1 : 0,
+		       K2BoothBP ? 1 : 0, HUDBP ? 1 : 0);
 		return 1;
 	}
 
@@ -1873,11 +1878,11 @@ int32 UGameEventTestAssetBuilderCommandlet::Main(const FString& Params)
 		FuncBP, DelBP, CrossBP, MultiSenderBP, MultiListenerABP, MultiListenerBBP, MultiListenerCBP, K2BoothBP, HUDBP, ShowcaseMat);
 	if (!GMBP || !GESAssetBuilder::BuildTestLevel(GMBP, K2BoothBP, ShowcaseMat, StageDarkMat))
 	{
-		UE_LOG(LogGESRuntimeTest, Error, TEXT("构建 GameMode 或 3D 演示关卡失败"));
+		UE_LOG(LogGESRuntimeTest, Error, TEXT("Main: level build failed, gamemode=%d map=L_GameEventTest"), GMBP ? 1 : 0);
 		return 1;
 	}
 
-	UE_LOG(LogGESRuntimeTest, Display, TEXT("=== GameEventSystem 3D 交互案例资产构建与编译校验全部完成 ==="));
+	UE_LOG(LogGESRuntimeTest, Display, TEXT("Main: asset build completed, status=ok"));
 	return 0;
 #else
 	return 0;
